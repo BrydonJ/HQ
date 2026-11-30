@@ -516,7 +516,8 @@ Not yet tested: Hermes with the `mcpServers` HQ passes over ACP, and whether Her
 
 Use HQ from your phone while you are away from the computer: see every session, send messages,
 stop a turn, answer questions and approve or deny permission and plan prompts, start a new
-session in a recent folder, and resume a past one. HQ must stay open on the computer; the phone
+session from the same picker as the computer (your recent folders, or **Browse** through the
+computer's folders), and resume a past one from the same list, searchable and by folder. HQ must stay open on the computer; the phone
 drives the same board.
 
 It is off by default. To turn it on:

@@ -12,8 +12,19 @@ function load() {
   const ctx = {
     console,
     window: { __TAURI__: { event: { listen: (name, fn) => { listeners[name] = fn; return Promise.resolve(); } } } },
-    invoke: (cmd, args) => { calls.push([cmd, args]); return Promise.resolve(cmd === 'folder_exists' ? true : null); },
-    app: { cells: [], recent: [], settings: { remoteEnabled: true, remotePort: 8765 }, afk: null },
+    invoke: (cmd, args) => {
+      calls.push([cmd, args]);
+      if (cmd === 'folder_exists') return Promise.resolve(!String(args.path).includes('gone'));
+      if (cmd === 'list_sessions') return Promise.resolve(ctx.sessions || []);
+      if (cmd === 'list_folders') return args.path === '/bad' ? Promise.reject('HQ could not open that folder') : Promise.resolve({ path: args.path, parent: null, folders: [], more: false });
+      return Promise.resolve(null);
+    },
+    app: { cells: [], recent: [], settings: { remoteEnabled: true, remotePort: 8765 }, afk: null, pickerSort: 'name' },
+    baseName: p => p.split('/').pop(),
+    pickerBackend: () => 'hermes',
+    otherSessions: () => null,
+    rememberFolder: () => {},
+    RECENTLY_ACTIVE_MS: 5 * 60 * 1000,
     build: { version: 'test' },
     AGENT_NAMES: { claude: 'Claude', hermes: 'Hermes', codex: 'Codex', cloud: 'Cloud' },
     availableBackends: () => ['claude', 'hermes', 'cloud'],
@@ -143,4 +154,30 @@ test('only agents a phone may start are offered, and resume needs a listed sessi
   assert.deepEqual(plain(snap.agents.map(a => a.id)), ['claude', 'hermes']);
   await assert.rejects(() => Promise.resolve().then(() => run('REMOTE_ACTIONS').resume({ sessionId: 'abc' })), /List the sessions/);
   await assert.rejects(() => run('REMOTE_ACTIONS').new({ folder: '/w/hq', agent: 'cloud' }), /not available/);
+});
+
+test('the new-session picker gets the computer\'s recent folders that still exist, its order and its agent', async () => {
+  const { ctx, run } = load();
+  ctx.app.recent = ['/w/hq', '/w/gone', '/w/fly'];
+  const result = await run('REMOTE_ACTIONS').folders();
+  assert.deepEqual(plain(result), { folders: [{ path: '/w/hq', name: 'hq' }, { path: '/w/fly', name: 'fly' }], sort: 'name', agent: 'hermes' });
+});
+
+test('browse lists a folder through the backend, or says why it could not', async () => {
+  const { calls, run } = load();
+  const actions = run('REMOTE_ACTIONS');
+  assert.equal((await actions.browse({ path: '  ' })).path, null);
+  await actions.browse({ path: '/w' });
+  assert.deepEqual(plain(calls.filter(([c]) => c === 'list_folders').map(([, a]) => a)), [{ path: null }, { path: '/w' }]);
+  await assert.rejects(() => actions.browse({ path: '/bad' }), /could not open/);
+});
+
+test('resume refuses a session whose folder is gone', async () => {
+  const { ctx, run } = load();
+  ctx.sessions = [{ sessionId: 'a', cwd: '/w/gone', cwdExists: false, title: 'Old', lastPrompt: 'do it', modifiedMs: 1 }];
+  const actions = run('REMOTE_ACTIONS');
+  const { sessions } = await actions.sessions({});
+  assert.equal(sessions[0].exists, false);
+  assert.equal(sessions[0].prompt, 'do it');
+  await assert.rejects(() => Promise.resolve().then(() => actions.resume({ sessionId: 'a' })), /not on your computer/);
 });

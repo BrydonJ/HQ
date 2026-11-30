@@ -78,3 +78,21 @@ textarea { resize: none; }
 
 #toast { position: fixed; left: 12px; right: 12px; bottom: calc(96px + env(safe-area-inset-bottom)); z-index: 3; padding: 12px 14px; border-radius: 10px; background: #333; color: #fff; font-size: 15px; box-shadow: 0 4px 16px rgba(0,0,0,.3); }
 #toast.bad { background: #7a2626; }
+
+/* New-session picker and Browse, as on the computer */
+.picker { display: flex; flex-direction: column; gap: 8px; }
+.segmented { display: flex; gap: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.segmented button { flex: 1; border: 0; border-radius: 0; background: transparent; min-height: 40px; }
+.segmented button + button { border-left: 1px solid var(--line); }
+.segmented button.on { background: var(--accent); color: #fff; font-weight: 600; }
+.card.folder .name { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card.folder.up .name { font-weight: 400; }
+.meta.here { padding: 4px 2px; }
+
+/* Resume list */
+.resume-filters { margin-bottom: 8px; }
+.resume-list { display: flex; flex-direction: column; gap: 8px; }
+.day { margin: 10px 2px 0; font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.row.tags { margin-top: 6px; flex-wrap: wrap; }
+.meta.link { flex: 1; text-decoration: underline; text-decoration-color: var(--line); }
+.badge.off { background: var(--red); color: #fff; }

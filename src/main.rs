@@ -1044,6 +1044,7 @@ fn main() {
             remote::remote_unpair,
             remote::remote_publish,
             remote::remote_reply,
+            remote::list_folders,
             #[cfg(not(target_os = "macos"))]
             icon::pick_app_icon,
             #[cfg(not(target_os = "macos"))]

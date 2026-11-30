@@ -9,12 +9,15 @@ const view = $('view');
 
 const state = {
   board: null,        // the latest snapshot
-  screen: 'list',     // 'pair' | 'list' | 'session' | 'new' | 'resume'
+  screen: 'list',     // 'pair' | 'list' | 'session' | 'new' | 'browse' | 'resume'
   cell: null,         // the session shown
   drafts: new Map(),  // session id -> unsent text
   drawn: {},          // section -> the JSON it was last drawn from, so typing in a card survives updates
   events: null,
-  resume: { folder: '', list: null, loading: false, error: '' },
+  // The new-session picker, as on the computer: recent folders, Last used / A-Z, the agent switch, Browse.
+  picker: { folders: null, loading: false, sort: '', agent: '', pcAgent: '' },
+  browse: { listing: null, loading: false },
+  resume: { folder: '', query: '', list: null, all: [], loading: false, error: '' },
   waiting: 0,         // prompts waiting, for the title and a buzz when one arrives
 };
 
@@ -155,10 +158,12 @@ function go(screen, cell = null) {
   if (screen === 'list') drawList();
   else if (screen === 'session') { loadDraft(); drawSession(); }
   else if (screen === 'new') drawNew();
+  else if (screen === 'browse') drawBrowse();
   else if (screen === 'resume') drawResume();
 }
 
-$('back').addEventListener('click', () => { saveDraft(); go('list'); });
+// Browse goes back to the picker it came from; every other screen to the list.
+$('back').addEventListener('click', () => { saveDraft(); go(state.screen === 'browse' ? 'new' : 'list'); });
 
 function stateClass(c) {
   if (c.prompts.length) return 'needs';
@@ -174,7 +179,7 @@ function stateText(c) {
 }
 
 function drawList() {
-  setBar('HQ', { action: { label: '+ New', run: () => go('new') } });
+  setBar('HQ', { action: { label: '+ New', run: () => { state.picker.folders = null; go('new'); } } });
   if (!state.board) {
     view.replaceChildren(el('p', { class: 'empty', text: 'Waiting for HQ…' }));
     return;
@@ -188,7 +193,7 @@ function drawList() {
   view.replaceChildren(
     state.board.afk ? el('div', { class: 'note', text: 'AFK is on in HQ: it answers prompts for you after a minute.' }) : null,
     ...(list.length ? list : [el('p', { class: 'empty', text: 'No sessions are open in HQ.' })]),
-    el('button', { class: 'wide', text: 'Resume a session…', onclick: () => go('resume') }));
+    el('button', { class: 'wide', text: 'Resume a session…', onclick: () => { state.resume.list = null; go('resume'); } }));
 }
 
 /** Draws one part of the session view only when what it shows has changed. */
@@ -330,27 +335,105 @@ $('send').addEventListener('click', async () => {
 
 // ---------- new and resume ----------
 
+const PICKER_SORT_KEY = 'hq-picker-sort';
+
+function storedSort() {
+  try { return localStorage.getItem(PICKER_SORT_KEY) || ''; } catch { return ''; }
+}
+
+/** A row of buttons where one is on, like the computer's Claude / Codex / Hermes and Last used / A-Z switches. */
+function segmented(options, current, pick) {
+  return el('div', { class: 'segmented' }, options.map(([value, label]) =>
+    el('button', { class: value === current ? 'on' : null, onclick: () => { if (value !== current) pick(value); } }, label)));
+}
+
+const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }) || a.path.localeCompare(b.path);
+
+async function loadPicker() {
+  const p = state.picker;
+  p.loading = true;
+  const result = await act('folders');
+  p.loading = false;
+  p.folders = result ? result.folders : [];
+  if (result) {
+    p.pcAgent = result.agent;
+    if (!p.sort) p.sort = storedSort() || result.sort;
+  }
+  if (state.screen === 'new') drawNew();
+}
+
+/** Starts a session in a folder with the agent the switch shows, then opens it. */
+async function startIn(path, button) {
+  if (button) button.disabled = true;
+  const done = await act('new', { folder: path, agent: state.picker.agent });
+  if (button) button.disabled = false;
+  if (done && done.cell) go('session', done.cell);
+}
+
 function drawNew() {
   setBar('New session', { back: true });
-  const board = state.board || { folders: [], agents: [] };
-  const folder = el('select', null, board.folders.map(f => el('option', { value: f, text: `${baseName(f)} — ${f}` })), el('option', { value: '', text: 'Another folder…' }));
-  const path = el('input', { type: 'text', placeholder: 'Full path on your computer', class: board.folders.length ? 'hidden' : null });
-  folder.addEventListener('change', () => path.classList.toggle('hidden', folder.value !== ''));
-  const agent = el('select', null, board.agents.map(a => el('option', { value: a.id, text: a.name })));
-  const prompt = el('textarea', { rows: '5', placeholder: 'What should it do? (optional: you can also write later)' });
-  const startBtn = el('button', { class: 'primary wide', text: 'Start', onclick: async () => {
-    const where = folder.value || path.value.trim();
-    if (!where) { toast('Pick a folder.', true); return; }
-    startBtn.disabled = true;
-    const done = await act('new', { folder: where, agent: agent.value, prompt: prompt.value });
-    startBtn.disabled = false;
-    if (done && done.cell) go('session', done.cell);
-  } });
-  view.replaceChildren(el('div', { class: 'form' },
-    el('label', null, 'Folder', folder), path,
-    board.agents.length > 1 ? el('label', null, 'Agent', agent) : null,
-    el('label', null, 'Message', prompt),
-    startBtn));
+  const p = state.picker;
+  const agents = state.board ? state.board.agents : [];
+  if (!agents.some(a => a.id === p.agent)) p.agent = (agents.find(a => a.id === p.pcAgent) || agents[0] || { id: 'claude' }).id;
+  const parts = [];
+  if (agents.length > 1) parts.push(segmented(agents.map(a => [a.id, a.name]), p.agent, v => { p.agent = v; drawNew(); }));
+  const folders = p.folders || [];
+  if (folders.length > 1) {
+    parts.push(segmented([['recent', 'Last used'], ['name', 'A-Z']], p.sort || 'recent', v => {
+      p.sort = v;
+      try { localStorage.setItem(PICKER_SORT_KEY, v); } catch { /* private mode: the pick lasts this visit */ }
+      drawNew();
+    }));
+  }
+  const sorted = p.sort === 'name' ? [...folders].sort(byName) : folders;
+  if (!p.folders) parts.push(el('p', { class: 'empty', text: 'Loading your folders…' }));
+  else if (!sorted.length) parts.push(el('p', { class: 'empty', text: 'No recent folders yet. Browse to pick one.' }));
+  for (const f of sorted) {
+    const row = el('button', { class: 'card folder', onclick: () => startIn(f.path, row) },
+      el('div', { class: 'name', text: f.name }), el('div', { class: 'meta', text: f.path }));
+    parts.push(row);
+  }
+  parts.push(el('button', { class: 'wide', text: 'Browse…', onclick: () => { state.browse.listing = null; go('browse'); } }));
+  view.replaceChildren(el('div', { class: 'picker' }, parts));
+  if (!p.folders && !p.loading) loadPicker();
+}
+
+async function loadBrowse(path) {
+  const b = state.browse;
+  b.loading = true;
+  drawBrowse();
+  const result = await act('browse', { path });
+  b.loading = false;
+  if (result) b.listing = result;
+  if (state.screen === 'browse') drawBrowse();
+}
+
+/** The phone's Browse: walk the computer's folders from home or a drive, then start in the one shown. */
+function drawBrowse() {
+  const b = state.browse;
+  const l = b.listing;
+  setBar(l && l.path ? baseName(l.path) : 'Browse', { back: true });
+  if (!l) {
+    view.replaceChildren(el('p', { class: 'empty', text: 'Loading…' }));
+    if (!b.loading) loadBrowse(null);
+    return;
+  }
+  const parts = [];
+  if (l.path) {
+    parts.push(el('div', { class: 'meta here', text: l.path }));
+    const startBtn = el('button', { class: 'primary wide', text: `Start ${(state.board && state.board.agents.find(a => a.id === state.picker.agent) || { name: 'a session' }).name} here`,
+      onclick: () => startIn(l.path, startBtn) });
+    parts.push(startBtn);
+    parts.push(el('button', { class: 'card folder up', onclick: () => loadBrowse(l.parent || null) },
+      el('div', { class: 'name', text: '↑ Up' }), el('div', { class: 'meta', text: l.parent || 'Home and drives' })));
+  }
+  if (b.loading) parts.push(el('p', { class: 'empty', text: 'Loading…' }));
+  else if (!l.folders.length) parts.push(el('p', { class: 'empty', text: 'No folders in here.' }));
+  for (const f of b.loading ? [] : l.folders) {
+    parts.push(el('button', { class: 'card folder', onclick: () => loadBrowse(f.path) }, el('div', { class: 'name', text: f.name })));
+  }
+  if (l.more) parts.push(el('p', { class: 'desc', text: 'Only the first 500 folders are shown.' }));
+  view.replaceChildren(el('div', { class: 'picker' }, parts));
 }
 
 async function loadResume() {
@@ -362,28 +445,89 @@ async function loadResume() {
   r.loading = false;
   r.list = result ? result.sessions : [];
   if (!result) r.error = 'HQ could not list the sessions.';
+  else if (!r.folder) r.all = r.list;
   if (state.screen === 'resume') drawResume();
+}
+
+/** "Today", "Yesterday" or the date, for the day headings the computer's resume list has. */
+function dayLabel(ms) {
+  if (!ms) return 'Unknown date';
+  const d = new Date(ms);
+  const now = new Date();
+  const same = (x, y) => x.toDateString() === y.toDateString();
+  if (same(d, now)) return 'Today';
+  if (same(d, new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1))) return 'Yesterday';
+  return d.toLocaleDateString([], d.getFullYear() === now.getFullYear()
+    ? { weekday: 'short', month: 'short', day: 'numeric' } : { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' });
+}
+
+/** The folder list over the resume list: every folder a session, an open cell or a recent pick is in, by name. */
+function resumeFolders() {
+  const r = state.resume;
+  const seen = new Map();
+  const add = path => { if (path && !seen.has(path.toLowerCase())) seen.set(path.toLowerCase(), path); };
+  r.all.forEach(s => add(s.folder));
+  (state.board ? state.board.folders : []).forEach(add);
+  add(r.folder);
+  const name = path => baseName(path) || path;
+  const counts = new Map();
+  for (const path of seen.values()) counts.set(name(path).toLowerCase(), (counts.get(name(path).toLowerCase()) || 0) + 1);
+  return [...seen.values()].sort((a, b) => name(a).localeCompare(name(b), undefined, { sensitivity: 'base' }) || a.localeCompare(b))
+    .map(path => ({ path, label: counts.get(name(path).toLowerCase()) > 1 ? `${name(path)} — ${path}` : name(path) }));
 }
 
 function drawResume() {
   setBar('Resume', { back: true });
   const r = state.resume;
-  const folders = state.board ? state.board.folders : [];
-  const pick = el('select', null, el('option', { value: '', text: 'All folders' }), folders.map(f => el('option', { value: f, text: baseName(f) })));
+  let box = view.querySelector('.resume-filters');
+  if (!box) {
+    const search = el('input', { type: 'search', placeholder: 'Search titles and folders', value: r.query });
+    search.addEventListener('input', () => { r.query = search.value; drawResumeList(); });
+    const pick = el('select', null);
+    pick.addEventListener('change', () => { r.folder = pick.value; loadResume(); });
+    box = el('div', { class: 'form resume-filters' }, search, pick);
+    view.replaceChildren(box, el('div', { class: 'resume-list' }));
+  }
+  const pick = box.querySelector('select');
+  pick.replaceChildren(el('option', { value: '', text: 'All folders' }), resumeFolders().map(f => el('option', { value: f.path, text: f.label })));
   pick.value = r.folder;
-  pick.addEventListener('change', () => { r.folder = pick.value; loadResume(); });
-  const rows = r.loading ? [el('p', { class: 'empty', text: 'Loading…' })]
-    : r.error ? [el('p', { class: 'empty', text: r.error })]
-    : !r.list ? []
-    : r.list.length ? r.list.map(s => el('button', { class: 'card session', onclick: async () => {
+  drawResumeList();
+  if (!r.list && !r.loading) loadResume();
+}
+
+function drawResumeList() {
+  const r = state.resume;
+  const box = view.querySelector('.resume-list');
+  if (!box) return;
+  if (r.loading && !r.list) { box.replaceChildren(el('p', { class: 'empty', text: 'Reading sessions…' })); return; }
+  if (r.error) { box.replaceChildren(el('p', { class: 'empty', text: r.error })); return; }
+  const terms = r.query.toLowerCase().split(/\s+/).filter(Boolean);
+  const rows = [];
+  let lastDay = null;
+  for (const s of r.list || []) {
+    const hay = [s.title, s.prompt, s.folder, s.lastFolder].join('\n').toLowerCase();
+    if (!terms.every(t => hay.includes(t))) continue;
+    const day = dayLabel(s.modifiedMs);
+    if (day !== lastDay) { rows.push(el('div', { class: 'day', text: day })); lastDay = day; }
+    const where = el('span', { class: 'meta link', text: s.folder, onclick: e => { e.stopPropagation(); r.folder = s.folder; drawResume(); loadResume(); } });
+    const row = el('button', { class: 'card session', disabled: !s.exists && !s.open, onclick: async () => {
+      row.disabled = true;
       const done = await act('resume', { sessionId: s.sessionId });
+      row.disabled = false;
       if (done && done.cell) go('session', done.cell);
     } },
-      el('div', { class: 'row' }, el('span', { class: 'name', text: s.title }), s.open ? el('span', { class: 'badge idle', text: 'Open' }) : null),
-      el('div', { class: 'meta', text: `${baseName(s.folder)} · ${s.agentName} · ${ago(s.modifiedMs)}` })))
-    : [el('p', { class: 'empty', text: 'No sessions found.' })];
-  view.replaceChildren(el('div', { class: 'form' }, pick), ...rows);
-  if (!r.list && !r.loading) loadResume();
+      el('div', { class: 'row' }, el('span', { class: 'name', text: s.title }), el('span', { class: 'meta', text: ago(s.modifiedMs) })),
+      s.prompt ? el('div', { class: 'snippet', text: s.prompt }) : null,
+      el('div', { class: 'row tags' }, where,
+        s.agentName !== 'Claude' ? el('span', { class: 'badge', text: s.agentName }) : null,
+        s.open ? el('span', { class: 'badge busy', text: 'Open in HQ' }) : null,
+        s.active && !s.open ? el('span', { class: 'badge needs', text: 'Active' }) : null,
+        !s.exists ? el('span', { class: 'badge off', text: 'Folder missing' }) : null),
+      s.lastFolder ? el('div', { class: 'meta', text: `last used in ${s.lastFolder}` }) : null);
+    rows.push(row);
+  }
+  if (!rows.length) rows.push(el('p', { class: 'empty', text: r.loading ? 'Reading sessions…' : (r.list || []).length ? 'No sessions match.' : 'No sessions found.' }));
+  box.replaceChildren(...rows);
 }
 
 // ---------- pairing ----------

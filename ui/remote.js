@@ -228,6 +228,26 @@ const REMOTE_ACTIONS = {
     return { cell: cell.hqId };
   },
 
+  /** The computer's new-session picker: its recent folders that still exist, its order and its agent. */
+  async folders() {
+    const exists = await Promise.all(app.recent.map(p => invoke('folder_exists', { path: p }).catch(() => false)));
+    return {
+      folders: app.recent.filter((_, i) => exists[i]).slice(0, REMOTE_FOLDERS).map(path => ({ path, name: baseName(path) || path })),
+      sort: app.pickerSort === 'name' ? 'name' : 'recent',
+      agent: pickerBackend(),
+    };
+  },
+
+  /** One folder's subfolders, or home and the drives: the phone's stand-in for the computer's Browse dialog. */
+  async browse(a) {
+    const path = typeof a.path === 'string' && a.path.trim() ? a.path.trim() : null;
+    try {
+      return await invoke('list_folders', { path });
+    } catch (err) {
+      remoteFail(String(err));
+    }
+  },
+
   async sessions(a) {
     const folder = typeof a.folder === 'string' && a.folder.trim() ? a.folder.trim() : null;
     const lists = [invoke('list_sessions', { limit: REMOTE_RESUME_LIMIT, cwd: folder, agents: false }).catch(() => [])];
@@ -242,8 +262,12 @@ const REMOTE_ACTIONS = {
         agent: s.backend || 'claude',
         agentName: AGENT_NAMES[s.backend || 'claude'] || s.backend,
         folder: s.cwd,
-        title: remoteClip(s.title || s.lastPrompt || 'Untitled', 200),
+        title: remoteClip(s.title || s.lastPrompt || '(no prompt)', 200),
+        prompt: s.title && s.lastPrompt ? remoteClip(s.lastPrompt, 200) : '',
+        lastFolder: s.lastCwd || '',
         modifiedMs: s.modifiedMs || 0,
+        exists: s.cwdExists !== false,
+        active: Date.now() - (s.modifiedMs || 0) < RECENTLY_ACTIVE_MS,
         open: app.cells.some(c => c.sessionId === s.sessionId),
       })),
     };
@@ -254,6 +278,7 @@ const REMOTE_ACTIONS = {
     if (!info) remoteFail('List the sessions again, then pick one.');
     const open = app.cells.find(c => c.sessionId === info.sessionId);
     if (open) return { cell: open.hqId, note: 'It was already open.' };
+    if (info.cwdExists === false) remoteFail(`Its folder is not on your computer any more: ${info.cwd}`);
     rememberFolder(info.cwd);
     const cell = addNewCell({ cwd: info.cwd, sessionId: info.sessionId, title: info.title || info.lastPrompt || '', backend: info.backend }, { restore: true, background: true });
     if (Date.now() - (info.modifiedMs || 0) < RECENTLY_ACTIVE_MS) {
