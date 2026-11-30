@@ -332,13 +332,13 @@ fn session_arg() -> Value {
 const TOOLS: &[Tool] = &[
     Tool {
         name: "list_sessions",
-        description: "Lists every session open in HQ: its id, agent, folder, title, state (new, idle, working, waiting on the user, stopped), task progress, which session started it, and which one is you.",
+        description: "Lists every session open in HQ: its id, agent, folder, title, state (new, idle, working, waiting on the user, stopped), live permission mode (as the agent last reported it), model, effort, task progress, which session started it, and which one is you.",
         auto_allow: true,
         schema: || json!({ "type": "object", "properties": {} }),
     },
     Tool {
         name: "spawn_session",
-        description: "Starts a new session in HQ and sends it a first prompt. It opens as a cell the user can see. Returns its id; follow it with wait_for_sessions and read_session. Set worktree to give it a git worktree of its own (a new branch next to the repository), so parallel sessions do not edit the same checkout.",
+        description: "Starts a new session in HQ and sends it a first prompt. It opens as a cell the user can see. Returns its id; follow it with wait_for_sessions and read_session. Set worktree to give it a git worktree of its own (a new branch next to the repository), so parallel sessions do not edit the same checkout. Every HQ session runs without permission prompts (Claude in auto mode, Hermes in don't-ask, Codex with full access); there is no mode to choose.",
         auto_allow: false,
         schema: || json!({
             "type": "object",
@@ -349,7 +349,6 @@ const TOOLS: &[Tool] = &[
                 "name": { "type": "string", "description": "A short name shown in its header." },
                 "model": { "type": "string", "description": "A model for the agent (for Claude: fable, opus, sonnet, haiku or a full id). Defaults to the user's default." },
                 "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"] },
-                "permission_mode": { "type": "string", "enum": ["default", "acceptEdits", "plan", "auto"], "description": "Claude takes any of these; Codex and Hermes take default (asks before edits) or acceptEdits. Defaults to auto for Claude and acceptEdits for Hermes (default for Codex), or the freest mode no freer than yours (plan if you are in plan mode, which cannot start Codex or Hermes). Never freer than your own mode, and permissions can never be bypassed." },
                 "worktree": { "type": "string", "description": "A branch name: creates a git worktree for it beside the repository of `folder`, and starts the session there." },
                 "collapsed": { "type": "boolean", "description": "Open it collapsed in the dock, out of the user's way." }
             },

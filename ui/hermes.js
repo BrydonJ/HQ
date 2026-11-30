@@ -7,21 +7,14 @@
 // A Hermes cell is an ordinary Cell with `backend === 'hermes'`: src/hermes.rs translates
 // Hermes' ACP to the stream-json lines Claude speaks, so the chat itself needs nothing new.
 // What differs is kept here, apart from Claude's: the model list, the slash commands, the
-// defaults for new sessions and the permission modes. app.js calls these functions at the few
+// defaults for new sessions. app.js calls these functions at the few
 // places the two agents differ; removing Hermes means removing this file and those calls.
 
 const hermes = {
   models: [],   // from the last Hermes initialize reply; Claude's list is app.models
   commands: [], // Hermes' slash commands; Claude's are app.commands
-  defaults: {}, // permission mode and model picked last in a Hermes cell
+  defaults: {}, // model picked last in a Hermes cell
 };
-
-// Hermes' modes under the names HQ saves (Claude's); src/hermes.rs maps them. Hermes has no plan mode.
-const HERMES_MODES = [
-  ['default', 'Ask before edits'],
-  ['acceptEdits', 'Edit automatically'],
-  ['bypassPermissions', "Don't ask (except sensitive paths)"],
-];
 
 // HQ's one-sentence mode, which Hermes lacks: hermes.rs sends /1s as the skill's own text, and while it is
 // on every prompt trails this reminder (hermes.rs ONE_SENTENCE_HINT, which also cuts it out of history).
@@ -60,8 +53,6 @@ function hermesDecorate(cell) {
   const el = cell.el;
   el.classList.add('agent-hermes');
   el.querySelector('.cell-state').before(h('span', { class: 'agent-tag', text: 'Hermes', title: 'Hermes Agent session' }));
-  cell.modeSel.replaceChildren(...HERMES_MODES.map(([value, label]) => h('option', { value, text: label })));
-  if (!HERMES_MODES.some(([value]) => value === cell.permissionMode)) cell.permissionMode = 'default';
   cell.mcpBtn.classList.add('hidden'); // Hermes' MCP servers are set up in its own config
   el.querySelector('.act-handoff').title = 'Handoff: Hermes writes a Markdown summary another session can continue from';
   cell.input.placeholder = 'Ask Hermes…  (Enter to send, Shift+Enter for new line)';
@@ -86,8 +77,8 @@ function hermesInitialized(r) {
 }
 
 function hermesRemember(choice) {
-  const { permissionMode, model } = choice;
-  hermes.defaults = { ...hermes.defaults, ...(permissionMode ? { permissionMode } : {}), ...(model !== undefined ? { model } : {}) };
+  const { model } = choice;
+  hermes.defaults = { ...hermes.defaults, ...(model !== undefined ? { model } : {}) };
   saveState();
 }
 

@@ -92,10 +92,15 @@ pub struct Sessions {
     map: Mutex<HashMap<u64, Arc<Session>>>,
 }
 
+/// The one permission mode every Claude session runs in, however it was started: auto. HQ has no
+/// other; `SpawnOptions::permission_mode` is ignored (Hermes and Codex force their own nearest).
+pub const SESSION_MODE: &str = "auto";
+
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct SpawnOptions {
     pub cwd: String,
     pub resume: Option<String>,
+    /// Ignored: every session runs in `SESSION_MODE` (or Hermes' and Codex's nearest).
     pub permission_mode: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -296,10 +301,8 @@ impl Sessions {
                 cmd.arg("--fork-session");
             }
         }
-        // "default" is left to Claude's own settings rather than passed as a flag value.
-        if let Some(mode) = opts.permission_mode.as_deref().filter(|s| !s.is_empty() && *s != "default") {
-            cmd.args(["--permission-mode", mode]);
-        }
+        // Every HQ session runs in auto mode, however it was started (the user's standing rule).
+        cmd.args(["--permission-mode", SESSION_MODE]);
         // HQ_MODEL pins a model for every HQ session without touching Claude's own settings.
         let model = opts.model.filter(|s| !s.is_empty()).or_else(|| std::env::var("HQ_MODEL").ok());
         if let Some(model) = model.as_deref().filter(|s| !s.is_empty()) {

@@ -8,26 +8,18 @@
 // Codex app-server protocol to the stream-json lines Claude speaks, so the chat itself needs
 // nothing new. What differs is kept here, apart from Claude's: the model list (which Codex
 // reports, so new models show up by themselves), the slash commands, the defaults for new
-// sessions, the permission modes and keeping Codex up to date. app.js calls these functions at
+// sessions and keeping Codex up to date. app.js calls these functions at
 // the few places the agents differ; removing Codex means removing this file and those calls.
 
 const codex = {
   models: [],     // from the last Codex initialize reply (or codex_models); Claude's list is app.models
   modelsAt: 0,    // when `models` was last read (ms)
   commands: [],   // Codex's slash commands; Claude's are app.commands
-  defaults: {},   // permission mode, model and effort picked last in a Codex cell
+  defaults: {},   // model and effort picked last in a Codex cell
   updateAt: 0,    // when `codex update` last ran (ms), so a restart does not repeat it
   used: false,    // a Codex cell has run on this board: only then is Codex updated or asked anything
 };
 
-// Codex's three presets under the names HQ saves (Claude's); src/codex.rs maps them.
-const CODEX_MODES = [
-  ['default', 'Read only (asks before edits)'],
-  ['acceptEdits', 'Edit automatically (this folder)'],
-  ['bypassPermissions', 'Full access (never asks)'],
-];
-/** Codex's own default: edits inside the folder, asking for anything beyond it. */
-const CODEX_DEFAULT_MODE = 'acceptEdits';
 
 /** Codex's wording of TASK_HINT; codex.rs (COMPOSER_TASK_HINT) cuts it out of replayed history. */
 const CODEX_TASK_HINT = '(HQ: track this work with a short plan so the user can follow progress.)';
@@ -49,8 +41,6 @@ function codexDecorate(cell) {
   const el = cell.el;
   el.classList.add('agent-codex');
   el.querySelector('.cell-state').before(h('span', { class: 'agent-tag', text: 'Codex', title: 'Codex session' }));
-  cell.modeSel.replaceChildren(...CODEX_MODES.map(([value, label]) => h('option', { value, text: label })));
-  if (!CODEX_MODES.some(([value]) => value === cell.permissionMode)) cell.permissionMode = CODEX_DEFAULT_MODE;
   cell.mcpBtn.classList.add('hidden'); // Codex's MCP servers are set up in its own config (codex mcp)
   el.querySelector('.act-handoff').title = 'Handoff: Codex writes a Markdown summary another session can continue from';
   cell.input.placeholder = 'Ask Codex…  (Enter to send, Shift+Enter for new line)';
@@ -94,16 +84,16 @@ async function refreshCodexModels() {
 }
 
 function codexRemember(choice) {
-  const { permissionMode, model, effort } = choice;
+  const { model, effort } = choice;
   codex.defaults = {
-    ...codex.defaults, ...(permissionMode ? { permissionMode } : {}), ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}),
+    ...codex.defaults, ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}),
   };
   saveState();
 }
 
 /** The defaults a new Codex cell starts with. */
 function codexDefaults() {
-  return { permissionMode: CODEX_DEFAULT_MODE, ...codex.defaults };
+  return { ...codex.defaults };
 }
 
 /**

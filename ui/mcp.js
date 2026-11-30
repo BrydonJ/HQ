@@ -9,12 +9,12 @@
 // and is answered with `mcp_reply`. The tool list itself lives in mcp.rs.
 //
 // Guard rails: a session started by an agent can start one more level of sessions and no deeper,
-// at most `mcpMaxSpawned` agent-started sessions are open at once (Settings), permissions can never
-// be bypassed, and a session may only stop, close or reconfigure sessions it started (directly or
+// at most `mcpMaxSpawned` agent-started sessions are open at once (Settings), every session runs
+// in SESSION_MODE (no prompts), and a session may only stop, close or reconfigure sessions it started (directly or
 // through others). mcp.rs allows only the harmless tools up front, so a Claude caller in a mode that
 // asks gets Claude's own prompt for the rest. Codex, Hermes and outside agents get no such prompt,
-// so HQ guards what matters itself: a new session never runs in a freer mode than its starter, and a
-// message to a session the caller did not start waits for the user's yes in that session's cell.
+// so HQ guards what matters itself: a message
+// to a session the caller did not start waits for the user's yes in that session's cell.
 
 const MCP_PREFIX = '(HQ:';              // starts every message HQ sends between sessions
 const MCP_MAX_DEPTH = 2;                // the user's sessions are depth 0; theirs 1; those sessions' 2
@@ -76,36 +76,6 @@ function mcpOwns(caller, cell) {
 
 function mcpRequireOwned(caller, cell) {
   if (!mcpOwns(caller, cell)) fail(`Session ${cell.hqId} was not started by you, so only the user can do that.`);
-}
-
-/** Permission modes from strictest to freest; a mode not listed counts as the strictest. */
-const MCP_MODE_RANK = ['plan', 'default', 'acceptEdits', 'auto', 'bypassPermissions'];
-const mcpModeRank = mode => Math.max(0, MCP_MODE_RANK.indexOf(mode));
-
-/** The modes a session started by an agent may run in (never bypassPermissions). */
-function mcpLaunchModes(agent) {
-  return agent === 'claude' ? LAUNCH_MODES : ['default', 'acceptEdits'];
-}
-
-/**
- * The mode for a session `caller` starts: what it asked for, or else NEW_SESSION_MODE (or the freest
- * mode no freer than the caller's), and never freer than the caller's own mode. An outside agent's
- * mode is unknown, so it counts as 'default'.
- */
-function mcpSpawnMode(caller, agent, asked) {
-  const own = caller.external ? 'default' : caller.permissionMode;
-  const cap = mcpModeRank(own);
-  const modes = mcpLaunchModes(agent);
-  if (asked != null) {
-    const mode = String(asked);
-    if (!modes.includes(mode)) fail(`permission_mode for ${AGENT_NAMES[agent] || agent} must be one of ${modes.join(', ')}.`);
-    if (mcpModeRank(mode) > cap) fail(`A session you start cannot run in a freer mode than yours (${own}).`);
-    return mode;
-  }
-  const limit = Math.min(cap, mcpModeRank(modes.includes(NEW_SESSION_MODE[agent]) ? NEW_SESSION_MODE[agent] : 'default'));
-  const mode = modes.filter(m => mcpModeRank(m) <= limit).sort((x, y) => mcpModeRank(x) - mcpModeRank(y)).pop();
-  if (!mode) fail(`${AGENT_NAMES[agent] || agent} has no mode as strict as yours (${own}), so you cannot start it.`);
-  return mode;
 }
 
 /**
@@ -186,6 +156,10 @@ function mcpState(cell) {
 
 function mcpBrief(cell, caller) {
   const info = { id: cell.hqId, agent: cell.backend, folder: cell.cwd, title: cell.displayTitle() || null, state: mcpState(cell) };
+  // What it really runs in, so a caller can check a session it started instead of trusting the setup.
+  info.permissionMode = cell.permissionMode || null;
+  info.model = cell.resolvedModel || cell.modelChoice || 'default';
+  if (cell.effort) info.effort = cell.effort;
   if (cell.sideTaskLine) info.tasks = cell.sideTaskLine;
   if (cell.spawnedBy) info.startedBy = cell.spawnedBy;
   if (cell.collapsed) info.collapsed = true;
@@ -298,11 +272,6 @@ const MCP_TOOLS = {
     const agent = a.agent == null ? 'claude' : String(a.agent);
     if (!availableBackends().includes(agent)) fail(`${AGENT_NAMES[agent] || agent} is not available in this HQ. Available: ${availableBackends().join(', ')}.`);
     if (a.effort != null && !ALL_EFFORTS.includes(a.effort)) fail(`effort must be one of ${ALL_EFFORTS.join(', ')}.`);
-    // Never bypassPermissions, and never freer than the caller: an agent must not lift the prompts for another.
-    // Not covered: a caller that may edit files unprompted can first write the folder's
-    // .claude/settings.local.json (allow rules) and then start a Claude there. Closing that needs
-    // children started without project settings, which would also drop the user's own rules.
-    const mode = mcpSpawnMode(caller, agent, a.permission_mode == null || a.permission_mode === '' ? null : a.permission_mode);
     let folder = a.folder == null ? caller.cwd : String(a.folder).trim();
     if (!folder) fail('folder is required for an agent outside HQ.');
     if (!(await invoke('folder_exists', { path: folder }).catch(() => false))) fail(`Folder does not exist: ${folder}`);
@@ -316,12 +285,11 @@ const MCP_TOOLS = {
     const opts = { cwd: folder, backend: agent, spawnedBy: caller.hqId, lineage: [...(caller.lineage || []), caller.hqId], depth, collapsed: a.collapsed === true };
     if (typeof a.model === 'string' && a.model.trim()) opts.model = a.model.trim();
     if (a.effort) opts.effort = a.effort;
-    opts.permissionMode = mode;
     if (typeof a.name === 'string' && a.name.trim()) opts.customTitle = a.name.trim().slice(0, 80);
     const cell = addNewCell(opts, { background: true });
     const from = caller.external ? 'an agent outside HQ' : `session "${mcpName(caller)}" (${caller.hqId})`;
     mcpSend(cell, `${MCP_PREFIX} you were started by ${from}, which reads your final reply. You are session ${cell.hqId}; HQ's tools (mcp__hq__*) let you coordinate with other sessions.)\n\n${prompt}`, caller);
-    return { session: cell.hqId, agent, folder, permissionMode: mode, note: 'Started. Call wait_for_sessions, then read_session, to get its result.' };
+    return { session: cell.hqId, agent, folder, permissionMode: cell.permissionMode, note: 'Started. Call wait_for_sessions, then read_session, to get its result.' };
   },
 
   async send_message(caller, a, callId) {
@@ -347,7 +315,6 @@ const MCP_TOOLS = {
     const cell = mcpTarget(a.session, caller);
     const n = Math.min(MCP_REPLIES_KEPT, Math.max(1, Math.round(Number(a.replies) || 1)));
     const info = mcpBrief(cell, caller);
-    info.model = cell.resolvedModel || cell.modelChoice || 'default';
     const tasks = cell.taskItems().filter(t => t && t.subject);
     if (tasks.length) info.taskList = tasks.map(t => ({ task: t.subject, status: t.status || 'pending' }));
     if (cell.currentTool && mcpWorking(cell)) info.currentTool = cell.currentTool.name;
@@ -600,7 +567,7 @@ const MCP_TOOLS = {
 };
 
 /** An agent outside HQ (the machine-wide install) acts as a caller of its own, with no cell. */
-const mcpExternalCaller = { hqId: MCP_EXTERNAL, external: true, depth: 0, cwd: '', permissionMode: 'default', afkOn: false };
+const mcpExternalCaller = { hqId: MCP_EXTERNAL, external: true, depth: 0, cwd: '', afkOn: false };
 
 async function onMcpCall({ payload }) {
   const { id, proc, tool, args } = payload || {};

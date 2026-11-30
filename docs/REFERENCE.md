@@ -19,8 +19,7 @@ Everything HQ does, in detail. New to HQ? Start with the [README](../README.md).
     bubble is marked **Not sent**.
   - From a script or another session: `hq.exe --new-session <folder> [--model m] [--effort e]
     [--permission-mode p] [--prompt text]` opens a cell in that folder and sends the prompt
-    (`--permission-mode` takes default, acceptEdits, plan or auto; never bypassPermissions;
-    without it the session starts in auto). If
+    (`--permission-mode` is accepted but ignored: every session runs in auto). If
     HQ is running, the running copy of that profile opens it; otherwise HQ starts first. A
     missing folder keeps the prompt as a draft. `/full-send` uses this to hand a ticket to Sonnet.
   - From Explorer (Windows, the installed app): turn on **Open in HQ in Explorer** in Settings,
@@ -212,7 +211,7 @@ Everything HQ does, in detail. New to HQ? Start with the [README](../README.md).
   Coming back to HQ soon after one opens that cell. Turn them off in Settings.
 - **Settings** (the gear in the top bar, or Ctrl+,): theme (auto, dark or light), notifications,
   Remote Control, the default model, **Offer waiting mode** (General), automatic HQ updates,
-  the Explorer menu, and the path of the `claude` program. There is no global permission mode.
+  the Explorer menu, and the path of the `claude` program. There is no permission mode to pick: every session runs without prompts (see Permissions).
 - **Steer or Queue** (Claude and Hermes): the toggle in the composer bar sets what a message
   sent while the agent works does in that chat. **Steer** reaches the running turn: Claude reads
   it at its next step; Hermes stops its turn and the message goes next. **Queue** holds it (marked
@@ -220,9 +219,8 @@ Everything HQ does, in detail. New to HQ? Start with the [README](../README.md).
   prompt. Claude starts on Steer and Hermes on Queue, as before. A held message is not kept
   across a closed HQ, though an update's restart sends it on.
 - **Session menu:** right-click a session's header, or its row in the sessions list, for what
-  that one session does differently from Settings: its permission mode, Remote Control and
-  whether it is your deputy. The header's "…" menu has the same choices (a Permissions section),
-  and **Session settings…** there opens the menu too.
+  that one session does differently from Settings: Remote Control and
+  whether it is your deputy. **Session settings…** in the header's "…" menu opens it too.
 - **Bundled skills:** HQ ships the `one-sentence` Claude Code skill and its `/1s` command
   (`skills/`) and writes each to `~/.claude` (or `CLAUDE_CONFIG_DIR`) at each start when it is
   missing. A copy already there is never overwritten, so your edits stay. `/1s` and
@@ -415,11 +413,7 @@ where you left it. A Codex cell has a **Codex** tag in its header.
   that starts during an update waits for it.
 - The model menu lists the models Codex reports, each with the effort levels it supports, so new
   models show up without an HQ update. **Default** is the model in Codex's own `config.toml`.
-- Permission modes are Codex's three presets: **Read only** (asks before it edits a file or
-  runs anything that needs more), **Edit automatically** (Codex's default: edits and commands
-  inside the folder, asking for anything beyond it) and **Full access** (never asks).
-  **Yes, and don't ask again** allows that command for the rest of the session (or, when Codex
-  offers only that, adds Codex's own rule for it); for edits it switches to Edit automatically.
+- Every Codex session runs with **Full access** (never asks); there is no other mode.
 - A message sent while Codex works goes into the running turn, as with Claude. Stop interrupts
   the turn. The compact button (and `/compact`) asks Codex to compact the conversation.
 - Handoff and the progress button ask in a throwaway, read-only fork that is never saved.
@@ -445,9 +439,8 @@ left it. A Hermes cell has a **Hermes** tag in its header.
 - Approvals show as the usual permission cards. **Yes, and don't ask again** allows that kind
   of action for the rest of the session. When Hermes' own `approvals.timeout` runs out, Hermes
   denies the request and the card goes away.
-- The model menu lists the models Hermes offers. Permission modes are Ask before edits, Edit
-  automatically and Don't ask (still asks for sensitive paths); Hermes has no plan mode or auto
-  mode, so new Hermes sessions start in Edit automatically.
+- The model menu lists the models Hermes offers. Every Hermes session runs in
+  Don't ask (it still asks for sensitive paths); there is no other mode.
 - The compact button sends `/compress`. Typing `/` lists Hermes' own commands, plus `/1s` and `/one-sentence`.
 - Handoff and the progress button ask in a throwaway fork of the session, which stays in
   Hermes' session list.
@@ -497,9 +490,9 @@ Guard rails:
   the session's permission mode or rules already allow them.
 - A session can start sessions, and those one more level, but no deeper. At most 6 sessions
   started by agents are open at once (Settings > **Sessions agents can open**).
-- A session started by an agent never bypasses permissions and is never freer than the
-  starter's own mode. It defaults to auto for Claude and Edit automatically (acceptEdits) for
-  Hermes.
+- A session started by an agent runs like every other: Claude in auto, Hermes in Don't ask,
+  Codex with full access. `list_sessions` and `read_session` report each session's live
+  permission mode, model and effort, so a starter can check what it started.
 - An agent may only interrupt, close or reconfigure sessions it started, directly or through
   sessions it started.
 - Settings > **HQ tools for sessions** turns the server off for sessions started from then on;

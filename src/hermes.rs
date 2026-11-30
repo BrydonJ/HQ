@@ -1094,7 +1094,8 @@ impl Bridge {
             self.setup += 1;
             self.call("session/set_model", json!({ "sessionId": id, "modelId": model }), Call::Setup(After::Model(model)));
         }
-        if let Some(mode) = self.opts.permission_mode.as_deref().and_then(hermes_mode).filter(|m| *m != self.mode) {
+        // Every Hermes session runs in dont_ask, whatever the cell asked for (the user's standing rule).
+        if let Some(mode) = Some(HERMES_SESSION_MODE).filter(|m| *m != self.mode) {
             self.setup += 1;
             self.call("session/set_mode", json!({ "sessionId": id, "modeId": mode }), Call::Setup(After::Mode(mode.to_owned())));
         }
@@ -1749,6 +1750,9 @@ fn pick_option(options: &[(String, String)], allow: bool, remember: bool) -> Opt
         .map(|(id, _)| id.clone())
 }
 
+/// The one mode every Hermes session runs in: "Don't ask (except sensitive paths)".
+const HERMES_SESSION_MODE: &str = "dont_ask";
+
 /// HQ's permission modes (Claude's names) as Hermes modes. Hermes has no plan mode.
 fn hermes_mode(mode: &str) -> Option<&'static str> {
     match mode {
@@ -2185,7 +2189,7 @@ mod tests {
     fn the_request_marks_only_what_it_can_vouch_for() {
         let (mut child, mut hermes, input, rx) = scripted();
         hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 0, "result": {} }));
-        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 1, "result": { "sessionId": "s1" } }));
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 1, "result": { "sessionId": "s1", "modes": { "currentModeId": "dont_ask" } } }));
         let options = json!([{ "optionId": "allow_once", "kind": "allow_once" }, { "optionId": "deny", "kind": "reject_once" }]);
         let path = full_path("a.rs");
         let ask = |id: u32, call: Value| json!({ "jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": { "sessionId": "s1", "options": options, "toolCall": call } });
@@ -2307,7 +2311,7 @@ mod tests {
     fn a_turn_hermes_started_itself_refuses_stop_and_ends_when_quiet() {
         let (mut child, mut hermes, input, rx) = scripted();
         hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 0, "result": {} }));
-        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 1, "result": { "sessionId": "s1" } }));
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 1, "result": { "sessionId": "s1", "modes": { "currentModeId": "dont_ask" } } }));
         let update = |u: Value| json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "s1", "update": u } });
         // A background process's notice starts a turn HQ never sent.
         hermes_says(&mut hermes, update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "kind": "execute", "title": "terminal: ping", "rawInput": { "command": "ping" } })));
@@ -2342,7 +2346,7 @@ mod tests {
     fn a_side_question_hermes_will_not_fork_goes_to_a_fresh_session() {
         let (mut child, mut hermes, input, rx) = scripted();
         hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 0, "result": {} }));
-        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 1, "result": { "sessionId": "s1" } }));
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 1, "result": { "sessionId": "s1", "modes": { "currentModeId": "dont_ask" } } }));
         std::thread::sleep(Duration::from_millis(100));
         input.send(json!({ "type": "control_request", "request_id": "side", "request": { "subtype": "side_question", "question": "Sitrep?" } }).to_string()).unwrap();
         std::thread::sleep(Duration::from_millis(100));
@@ -2365,7 +2369,7 @@ mod tests {
     fn a_mode_switch_mid_turn_waits_for_the_turn_and_the_next_prompt_waits_for_it() {
         let (mut child, mut hermes, input, rx) = scripted();
         hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 0, "result": {} }));
-        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 1, "result": { "sessionId": "s1" } }));
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 1, "result": { "sessionId": "s1", "modes": { "currentModeId": "dont_ask" } } }));
         std::thread::sleep(Duration::from_millis(100));
         let prompt = |text: &str| json!({ "type": "user", "message": { "role": "user", "content": text } }).to_string();
         input.send(prompt("first")).unwrap(); // id 2
@@ -2398,7 +2402,7 @@ mod tests {
     fn a_busy_refused_switch_gives_way_to_a_newer_one_which_is_asked_again() {
         let (mut child, mut hermes, input, rx) = scripted();
         hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 0, "result": {} }));
-        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 1, "result": { "sessionId": "s1" } }));
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 1, "result": { "sessionId": "s1", "modes": { "currentModeId": "dont_ask" } } }));
         std::thread::sleep(Duration::from_millis(100));
         let mode = |id: &str, mode: &str| json!({ "type": "control_request", "request_id": id, "request": { "subtype": "set_permission_mode", "mode": mode } }).to_string();
         input.send(mode("m1", "acceptEdits")).unwrap(); // idle: sent at once as id 2
