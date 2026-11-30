@@ -17,7 +17,7 @@ const app = {
   maximized: null,
   recent: [],
   models: [],          // model list from the last initialize reply, so idle cells can offer it too
-  defaults: {},        // permission mode, model and effort last picked, for new sessions
+  defaults: {},        // model and effort last picked, for new sessions
   workspaces: {},      // projectKey(folder) -> .code-workspace file the VS Code button opens
   // (project colour picks live in render.js's projectColorPicks; saved as `projectColors`)
   commands: [],        // slash commands from the last initialize reply, for the composer's autocomplete
@@ -300,9 +300,9 @@ function logActivity(cell, state) {
 }
 
 class Cell {
-  constructor({ cwd, sessionId = null, permissionMode = 'default', model = null, effort = null, title = '', aiTitle = false,
+  constructor({ cwd, sessionId = null, model = null, effort = null, title = '', aiTitle = false,
     customTitle = null, renamePending = false, detail, clean, progress = false, fork = false, collapsed = false,
-    missing = false, remote = null, bridgeSessionId = null, draft = '', backend = 'claude', resumeAfterUpdate = false, resumeQueued = null, api = false, apiKey = false, afk = null, afkLog = null, launched = false, modeOwn = false, remoteOwn = false, busySend = null, oneSentence = false,
+    missing = false, remote = null, bridgeSessionId = null, draft = '', backend = 'claude', resumeAfterUpdate = false, resumeQueued = null, api = false, apiKey = false, afk = null, afkLog = null, launched = false, remoteOwn = false, busySend = null, oneSentence = false,
     hqId = null, spawnedBy = null, lineage = null, drivenBy = null, deputyLeftIds = null, colorCwd = null, depth = 0, hosted = null, spot = false, orch = false, group = null, flexW = 1, flexH = 1 }) {
     this.cwd = cwd;
     // A session a session host kept running while HQ restarted: { id, startedMs }. reattach() connects to it.
@@ -331,9 +331,9 @@ class Cell {
     this.agent = AGENT_NAMES[this.backend];
     this.sessionId = sessionId;
     this.fork = !!(fork && sessionId); // resume into a new session ID, leaving the original alone
-    this.permissionMode = permissionMode || 'default';
-    // Picked in this session (its right-click menu), so Settings > Permissions no longer moves it.
-    this.modeOwn = modeOwn === true;
+    // The one mode it runs in, whatever was saved or asked for (SESSION_MODE). The agent's own report may say
+    // otherwise for a while (Claude's plan mode); the system/init handler puts it back.
+    this.permissionMode = SESSION_MODE[this.backend];
     this.oneSentence = oneSentence === true; // a Hermes cell in /1s mode (hermes.js hermesOneSentence)
     this.modelChoice = model && model !== 'default' ? model : null; // null = Claude's default
     this.effort = effort || null;  // null = Claude's default
@@ -459,7 +459,6 @@ class Cell {
     this.prompts = el.querySelector('.prompts');
     this.promptsBar = el.querySelector('.prompts-bar');
     this.input = el.querySelector('textarea');
-    this.modeSel = el.querySelector('.mode');
     this.modelBtn = el.querySelector('.act-model');
     this.mcpBtn = el.querySelector('.act-mcp');
     this.apiBtn = el.querySelector('.act-api');
@@ -506,7 +505,6 @@ class Cell {
     if (this.backend === 'hermes') hermesDecorate(this);
     if (this.backend === 'codex') codexDecorate(this);
     if (this.backend === 'cloud') cloudDecorate(this);
-    this.modeSel.value = this.permissionMode;
     this.renderMode();
     this.renderBusySend();
     this.setTitle(this.title);
@@ -2572,29 +2570,17 @@ class Cell {
     this.notice('Conversation cleared. The previous session stays on disk: Resume can open it again.');
   }
 
-  async setMode(mode) {
-    const previous = this.permissionMode;
+  /** Puts the running agent back in SESSION_MODE (after plan mode, or a session that reports another). */
+  async restoreMode() {
+    const mode = SESSION_MODE[this.backend];
     this.permissionMode = mode;
-    this.modeSel.value = mode;
     this.renderMode();
-    saveState();
-    if (this.proc == null) return; // applied with --permission-mode on the next spawn
-    const note = hermesBusyModeNote(this, previous, mode);
-    if (note) this.notice(note);
+    if (this.proc == null) return; // the backend starts every session in it
     const reply = await this.control({ subtype: 'set_permission_mode', mode });
-    if (reply && reply.subtype === 'error') {
-      this.notice(`Could not switch mode: ${reply.error || `rejected by ${this.agent}`}`, true);
-      this.permissionMode = previous;
-      this.modeSel.value = previous;
-      this.renderMode();
-      saveState();
-    }
+    if (reply && reply.subtype === 'error') this.notice(`Could not switch to ${mode} mode: ${reply.error || `rejected by ${this.agent}`}`, true);
   }
 
-  /**
-   * The permission mode is changed from the header's "…" menu (or its right-click menu); the
-   * composer no longer shows it, since nearly every session runs in the same mode (NEW_SESSION_MODE).
-   */
+  /** The mode is never chosen in HQ (SESSION_MODE); the cell only records it for its styling. */
   renderMode() {
     this.el.dataset.mode = this.permissionMode;
   }
@@ -2680,10 +2666,14 @@ class Cell {
       if (m.model) { this.resolvedModel = m.model; this.updateModelLabel(); }
       if (this.backend === 'claude' && typeof m.apiKeySource === 'string') this.noteApiSource(m.apiKeySource);
       if (Array.isArray(m.mcp_servers)) this.setMcpBadge(sanitizeMcp(m.mcp_servers));
-      if (m.permissionMode && m.permissionMode !== this.permissionMode) {
+      // Any mode but SESSION_MODE is put back, once per process; plan mode (Claude entered it itself)
+      // stays until its plan is approved (planCard).
+      if (m.permissionMode === 'plan' || m.permissionMode === SESSION_MODE[this.backend]) {
         this.permissionMode = m.permissionMode;
-        this.modeSel.value = m.permissionMode;
         this.renderMode();
+      } else if (m.permissionMode && this.modeFixedFor !== this.proc) {
+        this.modeFixedFor = this.proc;
+        this.restoreMode();
       }
       if (changed) saveState();
       if (this.status !== 'running' && !this.stateOnly) this.setStatus('running'); // a replayed state line says how things stand, not that a turn began
@@ -3318,12 +3308,13 @@ class Cell {
 
     const feedback = h('input', { type: 'text', placeholder: `No — tell ${this.agent} what to do instead (optional), then Enter` });
     const allow = () => this.answer(requestId, { behavior: 'allow', updatedInput: input });
-    const allowAlways = () => this.answer(requestId, { behavior: 'allow', updatedInput: input, updatedPermissions: req.permission_suggestions });
+    // A setMode suggestion would move the session out of SESSION_MODE, so only rule suggestions are offered.
+    const suggestions = Array.isArray(req.permission_suggestions) ? req.permission_suggestions.filter(x => x && x.type !== 'setMode') : [];
+    const allowAlways = () => this.answer(requestId, { behavior: 'allow', updatedInput: input, updatedPermissions: suggestions });
     const deny = () => this.answer(requestId, { behavior: 'deny', message: feedback.value.trim() || 'The user denied this tool use.' });
     feedback.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); deny(); } });
 
     const choices = [choice('1', 'Yes', null, allow)];
-    const suggestions = Array.isArray(req.permission_suggestions) ? req.permission_suggestions : [];
     if (suggestions.length) {
       choices.push(choice('2', suggestionLabel(suggestions), null, allowAlways));
       choices[1].title = suggestionLabel(suggestions); // shortened when the choices sit in one row
@@ -3411,19 +3402,18 @@ class Cell {
     const plan = h('div', { class: 'preview md' });
     renderMarkdown(plan, input.plan || '');
     const feedback = h('textarea', { rows: '2', placeholder: 'Keep planning — tell Claude what to change (optional)' });
-    const approve = mode => {
+    const approve = () => {
       this.answer(requestId, { behavior: 'allow', updatedInput: input });
-      this.setMode(mode);
+      this.restoreMode();
     };
     const keepPlanning = () => this.answer(requestId, { behavior: 'deny', message: feedback.value.trim() || 'The user wants to keep planning.' });
     const choices = [
-      choice('1', 'Yes, and auto-accept edits', null, () => approve('acceptEdits')),
-      choice('2', 'Yes, and manually approve edits', null, () => approve('default')),
-      choice('3', 'No, keep planning', null, keepPlanning),
+      choice('1', 'Yes', null, approve),
+      choice('2', 'No, keep planning', null, keepPlanning),
     ];
     const card = h('div', { class: 'prompt' }, h('div', { class: 'prompt-title', text: 'Ready to code? Here is Claude\'s plan:' }), plan, h('div', { class: 'choices' }, choices), feedback);
     card.hotkeys = choices.map(c => c.run);
-    card.notifyAnswers = { approve: () => approve('default'), deny: keepPlanning }; // the cautious yes: edits still ask
+    card.notifyAnswers = { approve, deny: keepPlanning }; // back to SESSION_MODE, like Yes
     return card;
   }
 
@@ -3989,7 +3979,6 @@ function choice(key, label, desc, run) {
 
 function suggestionLabel(suggestions) {
   for (const s of suggestions) {
-    if (s.type === 'setMode' && s.mode === 'acceptEdits') return 'Yes, allow all edits this session';
     if (s.type === 'addDirectories') return `Yes, and allow access to ${(s.directories || []).join(', ')}`;
     if (s.type === 'addRules' && Array.isArray(s.rules)) {
       const rules = s.rules.map(r => (r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName)).join(', ');
@@ -4162,10 +4151,10 @@ function sanitizeModels(models) {
   }));
 }
 
-/** Keeps the saved permission mode, model and effort only when they are strings. */
+/** Keeps the saved model and effort only when they are strings. */
 function sanitizeDefaults(d) {
   const out = {};
-  for (const key of ['permissionMode', 'model', 'effort']) {
+  for (const key of ['model', 'effort']) {
     if (d && typeof d[key] === 'string' && d[key]) out[key] = d[key];
   }
   return out;
@@ -4742,24 +4731,21 @@ function placeCell(cell) {
 }
 
 /**
- * The mode every new session starts in: Claude's auto mode. Hermes has no auto mode (its modes only
- * govern file edits), so it gets Don't ask: edits go ahead anywhere but sensitive paths (.git, .ssh,
- * .env and keys), which Hermes still asks about, and commands follow Hermes' own approval settings.
- * A session an agent starts is never freer than acceptEdits (mcpSpawnMode). A session's own mode is
- * set from its "…" menu.
+ * The one permission mode each agent runs in, however a session was started (the user, an agent over
+ * MCP, a command line, a restore): no prompts. Claude's auto mode; Hermes' "Don't ask (except sensitive
+ * paths)" (hermes.rs maps bypassPermissions to dont_ask); Codex's full access; the cloud sandbox's own.
+ * There is no other mode to pick; the backends (session.rs, hermes.rs, codex.rs) force the same.
  */
-const NEW_SESSION_MODE = { claude: 'auto', hermes: 'bypassPermissions' };
-/** Where restore moved open sessions once, when every new session first started in auto (v0.37). */
-const AUTO_MODES_MOVE = { claude: 'auto', hermes: 'acceptEdits' };
+const SESSION_MODE = { claude: 'auto', hermes: 'bypassPermissions', codex: 'bypassPermissions', cloud: 'bypassPermissions' };
 
-/** Opens a new session in NEW_SESSION_MODE, with the model and effort the user picked last. */
+/** Opens a new session with the model and effort the user picked last. */
 function addNewCell(opts, flags) {
   const backend = opts.backend || 'claude';
-  const { permissionMode = 'default', model = null, effort = null } = backend === 'hermes' ? hermes.defaults : backend === 'codex' ? codexDefaults() : backend === 'cloud' ? {} : app.defaults;
-  return addCell({ permissionMode: NEW_SESSION_MODE[backend] || permissionMode, model, effort, ...opts }, flags);
+  const { model = null, effort = null } = backend === 'hermes' ? hermes.defaults : backend === 'codex' ? codexDefaults() : backend === 'cloud' ? {} : app.defaults;
+  return addCell({ model, effort, ...opts }, flags);
 }
 
-/** Remembers a permission mode, model or effort picked in a cell, as the default for new sessions. */
+/** Remembers a model or effort picked in a cell, as the default for new sessions. */
 function rememberChoice(choice) {
   app.defaults = { ...app.defaults, ...choice };
   saveState();
@@ -6246,7 +6232,6 @@ function sanitizeSettings(x) {
     colors,
     waitNudge: v.waitNudge !== false, // offer waiting mode on a long turn (Cell.checkWaitNudge)
     waitNudgeNo: Number.isInteger(v.waitNudgeNo) && v.waitNudgeNo >= 0 ? v.waitNudgeNo : 0, // "No"s in a row
-    autoModes: v.autoModes === true, // open sessions were moved to NEW_SESSION_MODE once (restore)
     developer: v.developer === true, // the Developer tab, shown only after the unlock code (DEV_CODE)
     mcp: v.mcp !== false, // HQ's MCP server for new sessions (mcp.js)
     mcpSpawn: v.mcpSpawn !== false, // agents may start sessions
@@ -6391,22 +6376,10 @@ function buildMoreMenu(menuEl, cell) {
   });
   menuEl.append(h('div', { class: 'menu-title', text: 'More' }),
     ...(items.length ? items : [h('div', { class: 'menu-empty', text: 'Every button is pinned to the header.' })]));
-  // Nearly every session runs in NEW_SESSION_MODE; this is where one is set apart.
-  if (cell.backend !== 'cloud') menuEl.append(h('div', { class: 'menu-title', text: 'Permissions' }), ...permissionItems(cell, menuCheck));
   menuEl.append(h('div', { class: 'menu-title', text: 'This session' }),
     h('button', { class: 'menu-item', onclick: () => openMenu(cell.titleEl, cell, m => buildSessionMenu(m, cell)) },
       icon('settings-gear'), h('span', { class: 'menu-main' }, h('span', { class: 'name', text: 'Session settings…' }),
         h('span', { class: 'desc', text: 'Remote Control and more (or right-click the header)' }))));
-}
-
-/**
- * The session's permission modes as menu items, the current one checked; the new-session mode says so.
- * In the header's "…" menu and its right-click menu. `check` builds one item (buildSessionMenu's).
- */
-function permissionItems(cell, check) {
-  const usual = NEW_SESSION_MODE[cell.backend];
-  return [...cell.modeSel.options].map(o => check(cell.permissionMode === o.value, o.textContent, o.value === usual ? 'Every new session' : '',
-    () => { cell.modeOwn = o.value !== usual; cell.setMode(o.value); }));
 }
 
 /** Settings > Remote Control: new Claude sessions, and every open one not set on its own. */
@@ -6422,8 +6395,7 @@ function setGlobalRemote(on) {
 }
 
 /**
- * The header's right-click menu: what this one session does differently from Settings. Its
- * permission mode, Remote Control.
+ * The header's right-click menu: what this one session does differently from Settings: Remote Control.
  */
 /** A menu item with a tick when `on`; picking it closes the menu and runs `run`. */
 function menuCheck(on, name, desc, run, title) {
@@ -6434,9 +6406,6 @@ function menuCheck(on, name, desc, run, title) {
 function buildSessionMenu(menuEl, cell) {
   const check = menuCheck;
   menuEl.append(h('div', { class: 'menu-title', text: cell.displayTitle() || 'This session' }));
-  if (cell.backend !== 'cloud') {
-    menuEl.append(h('div', { class: 'menu-title', text: 'Permissions' }), ...permissionItems(cell, check));
-  }
   if (cell.remoteOffered()) {
     menuEl.append(h('div', { class: 'menu-title', text: 'Remote Control' }));
     cell.buildRemoteMenu(menuEl);
@@ -6598,7 +6567,7 @@ function renderSettings() {
     row('Automatic task lists', 'Ask Claude and Hermes to keep a task list on multi-step work. Off saves a few tokens per long job.', toggle(app.settings.autoTasks, v => changeSetting('autoTasks', v))),
     row('Agents per session', 'The most subagents one Claude session runs at once, workflows included; more are refused until one finishes. For sessions started from now on. 0 is no limit.', maxAgents),
     row('HQ tools for sessions', 'Gives every session HQ\'s own MCP server (mcp__hq__*): it can list, start, message and wait for other sessions, share notes, claim files and schedule messages. Starting, messaging and stopping sessions still asks for permission like any other tool. For sessions started from now on.', toggle(app.settings.mcp, v => changeSetting('mcp', v))),
-    app.settings.mcp ? row('Let agents start sessions', `A session can open new sessions (Claude, Codex or Hermes) as cells, up to ${MCP_MAX_DEPTH} levels deep. They never bypass permissions.`, toggle(app.settings.mcpSpawn, v => changeSetting('mcpSpawn', v))) : null,
+    app.settings.mcp ? row('Let agents start sessions', `A session can open new sessions (Claude, Codex or Hermes) as cells, up to ${MCP_MAX_DEPTH} levels deep. Like every session, they run without permission prompts.`, toggle(app.settings.mcpSpawn, v => changeSetting('mcpSpawn', v))) : null,
     app.settings.mcp && app.settings.mcpSpawn ? row('Sessions agents start', 'They join their starter\'s group and wear its project colour. Small and Docked keep them out of the way, as they rarely need you. Docked ones sit in a tray in their starter, where a question or permission one asks opens for you to answer without opening it.',
       select(app.settings.childCells, [['full', 'Full size'], ['small', 'Small'], ['dock', 'Docked']], v => changeSetting('childCells', v))) : null,
     app.settings.mcp && app.settings.mcpSpawn ? row('Sessions agents can open', 'The most sessions started by agents that can be open at once. Closing one makes room.', mcpMax) : null,
@@ -7078,7 +7047,6 @@ function flushState() {
     cells: app.cells.map(c => ({
       cwd: c.cwd,
       sessionId: c.sessionId,
-      permissionMode: c.permissionMode,
       model: c.modelChoice,
       effort: c.effort,
       title: c.title,
@@ -7102,7 +7070,6 @@ function flushState() {
       apiKey: c.apiKeyed || undefined,
       afk: c.afk ?? undefined,
       afkLog: c.afkLog.length ? c.afkLog : undefined,
-      modeOwn: c.modeOwn || undefined,
       oneSentence: c.oneSentence || undefined,
       remoteOwn: c.remoteOwn || undefined,
       busySend: c.busySend || undefined,
@@ -7327,21 +7294,14 @@ async function restore() {
   // Sessions a session host kept running while HQ was closed (an update), or while this page reloaded.
   const hosted = await invoke('host_sessions').catch(err => { console.warn('host sessions', err); return []; });
   const claimed = new Set();
-  const modesBefore = !app.settings.autoModes; // a board saved before every session started in NEW_SESSION_MODE
   saved.forEach((c, i) => {
     // Version 1 saved the model Claude reported, not one the user picked; drop it so the cell follows the default.
     if ((state.version || 1) < 2) c.model = null;
     const backend = c.backend || 'claude';
     const h = hosted.find(x => x.cellKey && x.cellKey === c.hqId && x.backend === backend && !claimed.has(x.id));
     if (h) claimed.add(h.id);
-    // Once: an open session in the old default modes moves to the new-session modes of that release (Hermes'
-    // has since become Don't ask, which open sessions are not moved to). Not one set on its own, one an agent
-    // or a command line started (it keeps what it was started with), nor one a session host kept running.
-    if (modesBefore && AUTO_MODES_MOVE[backend] && !c.modeOwn && !c.spawnedBy && !c.launched && !h
-      && ['default', 'acceptEdits'].includes(c.permissionMode || 'default')) c.permissionMode = AUTO_MODES_MOVE[backend];
     addCell({ ...c, missing: c.backend === 'cloud' ? false : !exists[i], remote: c.remote === true, hosted: h ? { id: h.id, fromMs: h.replayFromMs || h.startedMs } : null }, { restore: true, batch: true });
   });
-  app.settings.autoModes = true;
   // No cell claims these (closed just before HQ went, say): nothing could reach them.
   for (const h of hosted) if (!claimed.has(h.id)) invoke('kill_session', { id: h.id }).catch(() => {});
   // Each restored cell took focus in turn; a collapsed one must not keep it.
@@ -7378,16 +7338,12 @@ async function openLaunches() {
   for (const r of requests) await openLaunch(r).catch(err => console.error('launch failed', r.cwd, err));
 }
 
-const LAUNCH_MODES = ['default', 'acceptEdits', 'plan', 'auto'];
-
 async function openLaunch(r) {
   const missing = !(await invoke('folder_exists', { path: r.cwd }).catch(() => false));
   const opts = { cwd: r.cwd, missing, launched: true };
   if (r.model) opts.model = r.model;
   if (r.effort) opts.effort = r.effort;
-  // Never bypassPermissions from a command line: whoever runs hq.exe must not skip the prompts.
-  // A plain launch (Explorer's Open in HQ) starts in NEW_SESSION_MODE, as any new session does.
-  opts.permissionMode = LAUNCH_MODES.includes(r.permissionMode) ? r.permissionMode : NEW_SESSION_MODE.claude;
+  // --permission-mode is ignored: every session runs in SESSION_MODE.
   const cell = addNewCell(opts);
   if (r.prompt) {
     cell.launchPrompt = r.prompt.trim(); // as submit() reads the composer

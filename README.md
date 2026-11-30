@@ -150,13 +150,10 @@ first prompt and latest reply. Type to search, and click a session to jump to it
   (**Steer**) or waits until it finishes (**Queue**).
 - **Esc** stops the session. **Ctrl+M** (or double-clicking the header) maximizes it.
   **Ctrl+Shift+M** collapses it into a strip under the board.
-- **Permissions:** every new session starts in Claude's **auto** mode. Hermes has no auto
-  mode, so new Hermes sessions start in **Don't ask** (edits go ahead except in sensitive paths
-  such as `.git`, `.ssh` and `.env`, which Hermes still asks about; commands follow Hermes' own
-  approval settings). To change one session, open the **…** menu in its header (or right-click
-  the header) and use the Permissions section. Hermes takes a new mode when its turn ends; until
-  then HQ approves the edits a freer mode allows.
-- **Right-click a header** for that session's own settings: permission mode and Remote Control.
+- **Permissions:** every session runs without prompts, however it was started (by you, by
+  another session, from a command line or a restore): Claude in **auto** mode, Hermes in
+  **Don't ask** (it still asks for sensitive paths), Codex with **Full access**. There is no other mode.
+- **Right-click a header** for that session's own settings: Remote Control.
 - **Waiting mode:** the header button hides the chat behind a waiting view (the task list and a
   loader) while the session works, and **Show chat** brings it back. Turn it on while
   a session is idle but still has open tasks (or background tasks) and the waiting view shows

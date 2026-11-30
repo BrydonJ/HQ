@@ -364,7 +364,7 @@ Object.assign(MCP_TOOLS, {
       saveState();
     }
     deputyUnwatch(card);
-    // A plan goes through the card's own cautious yes, which also moves the session out of plan mode; edits still ask.
+    // A plan goes through the card's own yes, which also moves the session out of plan mode (back to SESSION_MODE).
     if (kind === 'plan' && card.notifyAnswers) card.notifyAnswers.approve();
     else cell.answer(requestId, { behavior: 'allow', updatedInput });
     cell.notice(`Your deputy, ${name}, ${kind === 'question' ? 'answered' : 'approved'} ${req.input && req.input.command ? `${req.display_name || req.tool_name}: ${req.input.command}` : what}${reason ? ` (${reason})` : ''}.`);

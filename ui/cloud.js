@@ -32,9 +32,6 @@ function cloudDecorate(cell) {
     class: 'agent-tag', text: 'Cloud',
     title: "Runs on Anthropic's Managed Agents in a cloud container, billed to your API key. The container starts empty: it has none of this folder.",
   }));
-  cell.modeSel.replaceChildren(h('option', { value: 'bypassPermissions', text: 'Runs without asking (cloud sandbox)' }));
-  cell.permissionMode = 'bypassPermissions';
-  cell.modeSel.disabled = true;
   for (const sel of ['.act-terminal', '.act-reveal']) el.querySelector(sel).classList.add('hidden'); // no folder of yours
   cell.codeBtn.classList.add('hidden');
   cell.mcpBtn.classList.add('hidden');
