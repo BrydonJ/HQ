@@ -284,17 +284,13 @@ Everything HQ does, in detail. New to HQ? Start with the [README](../README.md).
   - A lone card fits the space under the chat with one scroll area (the command or diff), its
     choices always in view, and long commands wrap. The expand button in the card's title gives
     the card the whole cell.
-- **Permissions:** every new session, whether you or an agent started it, starts in Claude's
-  **auto** mode. Hermes has no auto mode, so new Hermes sessions start in **Edit
-  automatically**: edits in the folder go ahead and commands follow Hermes' own approval
-  settings. Settings has no global permission choice, and there is no "Follow Settings".
-  - A session's own mode is set from the Permissions section of the header's "…" menu (the
-    right-click header menu has it too). The composer bar has no permission button.
-  - Boards saved before this move their open sessions that were in the old default modes to
-    auto, once. Sessions set on their own, started by an agent or the command line, or still
-    running in a session host are left alone.
-  - If Claude rejects a switch, the cell shows the reason and keeps the old mode. For example,
-    bypass can't be turned on mid-session, and auto isn't available on every model.
+- **Permissions:** every session runs without prompts, however it was started (by you, an
+  agent, the command line or a restore): Claude in **auto**, Hermes in **Don't ask** (edits go
+  ahead except in sensitive paths such as a `.git` or `.ssh` folder, `.env` files and SSH keys,
+  which Hermes still asks about), Codex with full access. There is no other mode to pick.
+  - A session that reports another mode is put back, once per run; Claude's own plan mode stays
+    until its plan is approved. If Claude rejects auto (it isn't available on every model), the
+    cell says so.
 - **AFK:** going away for a while? The coffee button in the top bar tells every session you are
   AFK for 30 minutes to 8 hours, until a time you pick, or until you are back. Sessions then carry
   on with what they can do without you, instead of stopping at the first question.
