@@ -512,6 +512,38 @@ Not yet tested: Hermes with the `mcpServers` HQ passes over ACP, and whether Her
 `hq` servers when the machine-wide one is installed too.
 
 
+### Phone access
+
+Use HQ from your phone while you are away from the computer: see every session, send messages,
+stop a turn, answer questions and approve or deny permission and plan prompts, start a new
+session in a recent folder, and resume a past one. HQ must stay open on the computer; the phone
+drives the same board.
+
+It is off by default. To turn it on:
+
+1. Install [Tailscale](https://tailscale.com) on the computer and the phone and sign in to the
+   same account on both. Keep that tailnet to your own devices.
+2. In HQ, open **Settings > General > Phone access**, turn it on and note the address it shows
+   (for example `http://100.101.102.103:8765`).
+3. On the phone, with Tailscale connected, open that address. In HQ press **Show a code** and
+   type the 8 digits on the phone. The code works once, for 10 minutes.
+4. Optional: **Add to Home Screen**. A home-screen app keeps its own sign-in, so pair it there
+   too.
+
+How it is kept private:
+
+- HQ listens only on the computer's Tailscale address, never on your local network or the
+  internet. Do not use Tailscale Funnel for it.
+- Every phone must be paired. Only a hash of each phone's key is kept, in `~/.hq/phones.json`;
+  **Remove** signs a phone out. Five wrong codes end the code.
+- Requests must come from HQ's own page (same origin, JSON only), and the page names only this
+  address or a `*.ts.net` name, so other sites cannot drive it.
+- Password and code prompts (Hermes masked input) are never shown or answered on the phone.
+
+Limits: the page is plain HTTP inside the tailnet, so the phone gets no push notifications; it
+buzzes and shows a count while the page is open. Cloud cells are not started from the phone.
+
+
 ## Known limits
 
 - The Explorer **Open in HQ** menu is kept in HKCU and the uninstaller does not remove it: turn

@@ -16,6 +16,7 @@ mod icon;
 mod macos;
 mod mcp;
 mod presence;
+mod remote;
 mod secret;
 mod session;
 mod setup;
@@ -1037,6 +1038,12 @@ fn main() {
             shell::explorer_menu_status,
             shell::set_explorer_menu,
             presence::set_keep_busy,
+            remote::remote_configure,
+            remote::remote_status,
+            remote::remote_pair_code,
+            remote::remote_unpair,
+            remote::remote_publish,
+            remote::remote_reply,
             #[cfg(not(target_os = "macos"))]
             icon::pick_app_icon,
             #[cfg(not(target_os = "macos"))]
@@ -1054,6 +1061,8 @@ fn main() {
             #[cfg(not(target_os = "macos"))]
             icon::apply(app.handle());
             mcp::start(app.handle(), app.state::<Profile>().0.as_deref());
+            // Phone access stays off until the page turns it on (Settings).
+            remote::init(app.handle(), app.state::<Profile>().0.as_deref());
             let pruner = app.handle().clone();
             std::thread::spawn(move || activity::prune(&pruner));
             // Off the UI thread: small file and registry writes that must not delay the window.
