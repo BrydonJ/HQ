@@ -2638,6 +2638,9 @@ mod tests {
         let (mut child, mut hermes, input, rx, seen) = scripted_seen();
         hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 0, "result": {} }));
         hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 1, "result": { "sessionId": "s1" } }));
+        // Hermes refuses the forced Don't ask at setup, so the session stays in Ask before edits.
+        let setup = sent_call(&seen, "session/set_mode");
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": setup["id"], "error": { "code": -32603, "message": "refused" } }));
         std::thread::sleep(Duration::from_millis(100));
         let mode = json!({ "type": "control_request", "request_id": "m1", "request": { "subtype": "set_permission_mode", "mode": "bypassPermissions" } });
         input.send(mode.to_string()).unwrap();
@@ -2708,6 +2711,9 @@ mod tests {
         let (mut child, mut hermes, input, rx, seen) = scripted_seen();
         hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 0, "result": {} }));
         hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 1, "result": { "sessionId": "s1" } }));
+        // Hermes refuses the forced Don't ask at setup, so the session stays in Ask before edits.
+        let setup = sent_call(&seen, "session/set_mode");
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": setup["id"], "error": { "code": -32603, "message": "refused" } }));
         std::thread::sleep(Duration::from_millis(100));
         let work = std::env::temp_dir().join(format!("hq-hermes-midturn-{}", std::process::id()));
         fs::create_dir_all(&work).unwrap();
