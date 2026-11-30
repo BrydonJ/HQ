@@ -905,6 +905,12 @@ body:not(.fade-buttons):not(.hover-buttons) .cell.wm-on .cell-head:hover > .icon
 .mcp-install-buttons { display: flex; gap: 6px; }
 .mcp-install-line { max-width: 100%; text-align: right; font-size: 11px; color: var(--fg-faint); overflow-wrap: anywhere; }
 .mcp-install-line.failed { color: var(--error); }
+.remote-url { user-select: text; font-size: 13px; padding: 4px 8px; border-radius: 4px; background: var(--bg-input, rgba(127,127,127,.15)); flex: none; }
+.remote-pair { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex: none; }
+.remote-code { font-size: 22px; font-weight: 600; letter-spacing: 3px; font-variant-numeric: tabular-nums; user-select: text; }
+.remote-devices { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.remote-device { display: flex; align-items: center; gap: 10px; }
+.remote-device .desc { flex: 1; font-size: 11px; color: var(--fg-faint); }
 .act-mcp.warn { color: var(--waiting); }
 /* A new session marked to run on HQ's API key from its first message. */
 .act-apikey.on { color: var(--waiting); background: var(--hover); }

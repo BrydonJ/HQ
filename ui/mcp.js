@@ -130,6 +130,11 @@ async function mcpConfirmMessage(caller, cell, text, callId) {
         h('button', { class: 'btn primary', onclick: () => finish(true) }, 'Send it'),
         h('button', { class: 'btn', onclick: () => finish(false) }, 'Refuse')));
     card.dataset.kind = 'permission';
+    // Answered from a phone too (remote.js).
+    card.remote = {
+      describe: () => ({ title: `${from} wants to send ${caller.external ? 'this session' : `session "${mcpName(cell)}"`} a message`, detail: text.slice(0, 20000), options: ['Send it', 'Refuse'] }),
+      answer: a => finish(a.option === 0),
+    };
     return card;
   });
 }
@@ -477,6 +482,17 @@ const MCP_TOOLS = {
           h('div', { class: 'actions' }, h('button', { class: 'btn', onclick: () => finish('The user declined to answer.') }, 'Skip')));
         card.hotkeys = choices.map(c => c.run);
         card.dataset.kind = 'question';
+        // Answered from a phone too (remote.js): a choice by its number, or a typed answer.
+        card.remote = {
+          describe: () => ({ title: question, options, text: 'Your answer', skip: true }),
+          answer: a => {
+            if (a.choice === 'skip') return finish('The user declined to answer.');
+            const typed = typeof a.text === 'string' ? a.text.trim().slice(0, 4000) : '';
+            if (typed) return finish(`The user answered: ${typed}`);
+            if (Number.isInteger(a.option) && options[a.option]) return finish(`The user answered: ${options[a.option]}`);
+            throw new RemoteError('Pick an answer or type one.');
+          },
+        };
         return card;
       });
     notifyWaiting(caller, { display_name: 'a question' });

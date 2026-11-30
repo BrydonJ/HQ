@@ -588,15 +588,15 @@ fn tool_list() -> Value {
 
 // ---------- HTTP ----------
 
-struct Request {
-    method: String,
-    path: String,
-    headers: HashMap<String, String>,
-    body: Vec<u8>,
+pub(crate) struct Request {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) headers: HashMap<String, String>,
+    pub(crate) body: Vec<u8>,
 }
 
 impl Request {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(name).map(String::as_str)
     }
 }
@@ -699,7 +699,8 @@ fn caller(r: &Request) -> Option<u64> {
     TOKENS.lock().unwrap().as_ref()?.get(token).copied().flatten()
 }
 
-fn read_request(stream: &mut TcpStream) -> Result<Request, u16> {
+/// Reads one HTTP/1.1 request (also used by the phone server, remote.rs).
+pub(crate) fn read_request(stream: &mut TcpStream) -> Result<Request, u16> {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     let read_line = |reader: &mut BufReader<&mut TcpStream>, line: &mut String, total: &mut usize| -> Result<(), u16> {

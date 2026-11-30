@@ -1948,13 +1948,18 @@ class Cell {
     return (this.backend === 'claude' && mode === 'queue') || (this.backend === 'hermes' && mode === 'steer');
   }
 
-  /** Keeps a message sent mid-turn until the turn ends; for Hermes steer, stops the turn so that is now. */
-  holdMessage(text, images) {
-    this.input.value = '';
-    autoGrow(this.input);
-    slashClose(this);
-    this.attachments = [];
-    this.renderAttachments();
+  /**
+   * Keeps a message sent mid-turn until the turn ends; for Hermes steer, stops the turn so that is now.
+   * `fromComposer`: false for one sent from a phone (remote.js), which leaves the composer's draft alone.
+   */
+  holdMessage(text, images, fromComposer = true) {
+    if (fromComposer) {
+      this.input.value = '';
+      autoGrow(this.input);
+      slashClose(this);
+      this.attachments = [];
+      this.renderAttachments();
+    }
     saveState();
     const steer = this.busySendMode() === 'steer';
     const bubble = this.append(userBubble(text, images.map(i => i.url), Date.now()));
@@ -6289,6 +6294,8 @@ function sanitizeSettings(x) {
     // How sessions an agent starts open: 'full' like any other, 'small' (half the width, smaller text) or 'dock' (collapsed,
     // into the starter's tray while the starter is open, else the dock).
     childCells: ['full', 'small', 'dock'].includes(v.childCells) ? v.childCells : 'dock',
+    remoteEnabled: v.remoteEnabled === true, // phone access over Tailscale (remote.js); off until turned on
+    remotePort: Number.isInteger(v.remotePort) && v.remotePort >= 1024 && v.remotePort <= 65535 ? v.remotePort : REMOTE_DEFAULT_PORT,
     mcpMaxSpawned: Number.isInteger(v.mcpMaxSpawned) && v.mcpMaxSpawned >= 0 && v.mcpMaxSpawned <= MCP_MAX_SPAWNED_CAP ? v.mcpMaxSpawned : MCP_DEFAULT_MAX_SPAWNED,
   };
 }
@@ -6304,6 +6311,7 @@ function applySettings() {
   applyAppearance();
   invoke('set_claude_path', { path: app.settings.claudePath || null }).catch(() => {}); // the backend uses it for every claude it starts
   if (codexAvailable()) invoke('set_codex_path', { path: app.settings.codexPath || null }).catch(() => {});
+  remoteApply();
 }
 
 /** Theme, custom colours, hidden header buttons and the fade. Cheap, so a colour picker can call it while it is dragged. */
@@ -6627,6 +6635,7 @@ function renderSettings() {
     row('Check for HQ updates automatically', 'The Check for updates button in the sessions list always works.', toggle(app.settings.autoUpdate, v => changeSetting('autoUpdate', v))),
     row('Claude command', 'Path to the claude program, for sessions started from now on. Empty uses HQ_CLAUDE, else claude on PATH.', path),
     codexAvailable() ? row('Codex command', 'Path to the codex program, for Codex sessions started from now on. Empty uses HQ_CODEX, else codex on PATH. HQ keeps Codex up to date while no Codex session runs.', codexPath) : null,
+    ...remoteSettingsRows(row, toggle),
   ].filter(Boolean));
 }
 
