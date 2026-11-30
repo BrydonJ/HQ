@@ -2556,7 +2556,7 @@ mod tests {
         let sent = std::env::temp_dir().join(format!("hq-hermes-masked-{}.jsonl", std::process::id()));
         let (mut child, mut hermes, input, rx) = scripted_to(Stdio::from(fs::File::create(&sent).unwrap()));
         hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 0, "result": {} }));
-        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 1, "result": { "sessionId": "masked-s1" } }));
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 1, "result": { "sessionId": "masked-s1", "modes": { "currentModeId": "dont_ask" } } }));
         let ask = |id: u64, session: &str, prompt: &str| json!({ "jsonrpc": "2.0", "id": id, "method": MASKED_PROMPT, "params": {
             "sessionId": session, "promptId": prompt, "kind": "vault.save_login", "title": "Save a login", "message": "For a.test",
             "fields": [{ "name": "identifier", "label": "Username", "masked": false }, { "name": "password", "label": "Password" }, { "name": "" }],
