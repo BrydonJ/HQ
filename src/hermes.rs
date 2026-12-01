@@ -194,6 +194,21 @@ const HELD_TRIES: u32 = 3;
 /// not keep the queued prompts waiting for good.
 const HELD_ANSWER: Duration = Duration::from_secs(60);
 
+/// How Hermes reports a turn it took and then failed, whatever the cause.
+const TURN_FAILED: &str = "admitted_turn_failed";
+/// The waits before HQ sends a turn again that Hermes failed before it ran any tool. Hermes' gateway
+/// fails a turn before it starts when the session's MCP servers (HQ's bridge among them) do not answer
+/// within 5s, which a loaded machine can make them miss; the next turn usually gets through. Such a
+/// lost turn was most often a wake-up or a session's notice, and nothing would send it again. Hermes
+/// names no cause, so any failure before the first tool call is retried: one that ran no tool did
+/// nothing outside Hermes. Each try leaves the prompt and a failure notice in Hermes' history, so the
+/// tries stay few.
+const UNSTARTED_RETRIES: [Duration; 3] = if cfg!(test) {
+    [Duration::from_millis(50); 3]
+} else {
+    [Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(30)]
+};
+
 /// Stop's answer during a turn Hermes started itself. Hermes' gateway cancels only the prompts
 /// this connection sent (`acp_adapter/gateway_server.py`, `cancel`) and refuses `/stop`, and the
 /// turn runs in the gateway, so ending `hermes acp` (Force stop) leaves it running too.
@@ -559,8 +574,9 @@ enum Call {
     Initialize,
     /// `session/new`, `session/load` or `session/fork` for the cell's own session.
     Open { loaded: Option<String>, fork_of: Option<String> },
-    /// A cell turn. `prompt` is kept so a prompt refused for a lost turn can be resent once.
-    Prompt { started: Instant, prompt: Value, retried: bool },
+    /// A cell turn. `prompt` is kept so a prompt refused for a lost turn can be resent once, and
+    /// one Hermes failed before it ran a tool up to `UNSTARTED_RETRIES` times (`tries` so far).
+    Prompt { started: Instant, prompt: Value, retried: bool, tries: usize },
     /// `session/fork` for a side question (Handoff, the progress button).
     SideFork { request_id: String, question: String },
     /// `session/set_mode` putting a side question's fork back to asking before edits.
@@ -572,6 +588,14 @@ enum Call {
     Held(Held),
     /// The cell's own model or mode, set before anything the cell sent is passed on.
     Setup(After),
+}
+
+/// A turn Hermes failed before it ran a tool: when to send it again, and what.
+struct PromptRetry {
+    at: Instant,
+    started: Instant,
+    prompt: Value,
+    tries: usize,
 }
 
 /// A model or mode change waiting for Hermes to be idle: Hermes refuses either during a turn
@@ -633,6 +657,13 @@ struct Bridge {
     /// A turn's prompt held while HQ discards a turn Hermes lost mid-session, and what to do with
     /// it once the discard is done.
     lost_turn_prompt: Option<(Instant, Value, Resend)>,
+    /// A turn Hermes failed before it ran a tool, waiting to be sent again (see `UNSTARTED_RETRIES`).
+    /// The turn stays open meanwhile, so queued prompts and held changes keep waiting behind it.
+    prompt_retry: Option<PromptRetry>,
+    /// Whether Hermes has run or asked to run a tool since this turn's prompt was last sent.
+    turn_acted: bool,
+    /// Whether the user stopped this turn: a failure Hermes reports after that is never sent again.
+    turn_stopped: bool,
     /// The bridge's own event queue, for work finished on another thread.
     events: mpsc::Sender<Event>,
     /// Frontend lines that arrived before the session was open.
@@ -722,6 +753,9 @@ impl Bridge {
             loading: false,
             discarded_lost_turn: false,
             lost_turn_prompt: None,
+            prompt_retry: None,
+            turn_acted: false,
+            turn_stopped: false,
             events,
             early: Vec::new(),
             setup: 0,
@@ -791,7 +825,7 @@ impl Bridge {
             // A deferred change counts only while release() could send it, or the loop would spin.
             let deferred_clock = self.deferred_retry.filter(|_| self.can_release());
             let held_clock = self.held_retry.into_iter().chain(self.applying_since.map(|at| at + HELD_ANSWER)).chain(deferred_clock).min();
-            if let Some(at) = held_clock {
+            if let Some(at) = held_clock.into_iter().chain(self.prompt_retry.as_ref().map(|r| r.at)).min() {
                 let retry = at.saturating_duration_since(Instant::now());
                 wait = Some(wait.map_or(retry, |w| w.min(retry)));
             }
@@ -803,6 +837,9 @@ impl Bridge {
                         self.open_quiet();
                         self.turn_quiet();
                         self.held_unanswered();
+                        if self.prompt_retry.as_ref().is_some_and(|r| r.at <= Instant::now()) {
+                            self.resend_prompt();
+                        }
                         if self.held_retry.is_some_and(|at| at <= Instant::now()) {
                             self.held_retry = None;
                             self.release();
@@ -845,7 +882,7 @@ impl Bridge {
             (None, Ok(())) => self.open_session(),
             (None, Err(why)) => self.fatal(&lost_turn_message(session, &why)),
             (Some((_, _, Resend::Stopped)), _) => {}
-            (Some((started, prompt, Resend::Yes)), Ok(())) => self.call("session/prompt", prompt, Call::Prompt { started, prompt: Value::Null, retried: true }),
+            (Some((started, prompt, Resend::Yes)), Ok(())) => self.call("session/prompt", prompt, Call::Prompt { started, prompt: Value::Null, retried: true, tries: 0 }),
             (Some((started, _, Resend::No)), Ok(())) => self.turn_ended(started, "error", &Value::Null, Some(LOST_ACCEPTED_TURN)),
             (Some((started, ..)), Err(why)) => {
                 let error = format!("Hermes lost a turn when its gateway restarted and HQ could not clear it ({why}). Run `hermes sessions discard {session} --yes` in a terminal, then send again.");
@@ -1008,7 +1045,7 @@ impl Bridge {
             // prompt is refused until it is discarded, and a `/discard` HQ wraps in a note or task
             // prompt is not one Hermes recognises. HQ discards it and resends a prompt Hermes took
             // none of; one Hermes accepted and then lost may have run in part, so it is not resent.
-            Call::Prompt { started, prompt, retried: false } if details.is_some_and(|d| d.starts_with("unknown_execution")) && self.session.as_deref().is_some_and(valid_session_id) => {
+            Call::Prompt { started, prompt, retried: false, .. } if details.is_some_and(|d| d.starts_with("unknown_execution")) && self.session.as_deref().is_some_and(valid_session_id) => {
                 // Hermes words the case it took nothing as "nothing was submitted"; should that wording
                 // change, the prompt is just not resent, which is the safe side.
                 let resend = if details.is_some_and(|d| d.contains("nothing was submitted")) { Resend::Yes } else { Resend::No };
@@ -1022,6 +1059,15 @@ impl Bridge {
                     let result = discard_lost_turn(&session, &cwd);
                     let _ = events.send(Event::LostTurnDiscarded { session, result });
                 });
+            }
+            // Failed before any tool ran, so it did nothing outside Hermes: sent again after a wait.
+            Call::Prompt { started, prompt, tries, .. } if details == Some(TURN_FAILED) && !self.turn_acted && !self.turn_stopped && !prompt.is_null() && tries < UNSTARTED_RETRIES.len() => {
+                let wait = UNSTARTED_RETRIES[tries];
+                self.flush();
+                self.reply_seq += 1;
+                let note = format!("Hermes could not start this turn. HQ will send it again in {}s (try {} of {}).", wait.as_secs(), tries + 1, UNSTARTED_RETRIES.len());
+                self.assistant(format!("hermes-msg-{}", self.reply_seq), json!([{ "type": "text", "text": note }]));
+                self.prompt_retry = Some(PromptRetry { at: Instant::now() + wait, started, prompt, tries: tries + 1 });
             }
             // Hermes' ACP layer reports its own refusals as "Internal error" and puts the reason in details.
             Call::Prompt { started, .. } => {
@@ -1165,6 +1211,7 @@ impl Bridge {
     }
 
     fn hermes_request(&mut self, method: &str, id: Value, params: &Value) {
+        self.turn_acted = true; // a permission or masked prompt comes from a tool
         if method == MASKED_PROMPT {
             return self.masked_prompt(id, params);
         }
@@ -1330,6 +1377,7 @@ impl Bridge {
                 }
             }
             "tool_call" => {
+                self.turn_acted = true;
                 self.flush();
                 let Some(id) = u["toolCallId"].as_str().map(str::to_owned) else { return };
                 if let Some(title) = u["title"].as_str().filter(|t| !t.is_empty()) {
@@ -1357,6 +1405,7 @@ impl Bridge {
                 self.assistant(format!("hermes-tool-{id}"), json!([{ "type": "tool_use", "id": id, "name": name, "input": input }]));
             }
             "tool_call_update" => {
+                self.turn_acted = true;
                 let Some(id) = u["toolCallId"].as_str() else { return };
                 let status = u["status"].as_str().unwrap_or_default();
                 if status != "completed" && status != "failed" {
@@ -1578,9 +1627,18 @@ impl Bridge {
         }
     }
 
+    /// Sends again a turn Hermes failed before it ran a tool (see `UNSTARTED_RETRIES`).
+    fn resend_prompt(&mut self) {
+        let Some(PromptRetry { started, prompt, tries, .. }) = self.prompt_retry.take() else { return };
+        self.turn_acted = false;
+        self.heard = Instant::now();
+        self.call("session/prompt", prompt.clone(), Call::Prompt { started, prompt, retried: false, tries });
+    }
+
     fn turn_ended(&mut self, started: Instant, stop: &str, usage: &Value, error: Option<&str>) {
         self.flush();
         self.in_turn = false;
+        self.prompt_retry = None;
         self.own_turn = None;
         let tokens = |k: &str| usage[k].as_u64().unwrap_or(0);
         self.totals.0 += tokens("inputTokens");
@@ -1764,7 +1822,9 @@ impl Bridge {
         self.own_turn = None;
         self.turn_prompt = prompt_text(&content);
         self.turn_tools.clear();
-        self.call("session/prompt", prompt.clone(), Call::Prompt { started: Instant::now(), prompt, retried: false });
+        self.turn_acted = false;
+        self.turn_stopped = false;
+        self.call("session/prompt", prompt.clone(), Call::Prompt { started: Instant::now(), prompt, retried: false, tries: 0 });
     }
 
     /// Answers the frontend's initialize requests once Hermes has listed its commands.
@@ -1806,12 +1866,16 @@ impl Bridge {
                 self.prompts.clear();
                 self.dismiss(|_| true); // as ACP asks: open permission requests end with the turn
                 self.decline_masked(true);
-                // Hermes holds no turn while HQ discards a lost one: the held prompt is dropped here.
-                if let Some((started, _, resend)) = self.lost_turn_prompt.as_mut().filter(|(_, _, r)| *r != Resend::Stopped) {
+                // Hermes holds no turn while HQ discards a lost one, or waits to send a failed one
+                // again: the held prompt is dropped here.
+                if let Some(retry) = self.prompt_retry.take() {
+                    self.turn_ended(retry.started, "cancelled", &Value::Null, None);
+                } else if let Some((started, _, resend)) = self.lost_turn_prompt.as_mut().filter(|(_, _, r)| *r != Resend::Stopped) {
                     *resend = Resend::Stopped;
                     let started = *started;
                     self.turn_ended(started, "cancelled", &Value::Null, None);
                 } else if self.in_turn {
+                    self.turn_stopped = true;
                     self.send_hermes(json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": session } }));
                 }
                 // Side questions run on, as Claude's do: Stop is for the conversation.
@@ -3049,7 +3113,7 @@ mod tests {
         b.in_turn = true;
         b.lost_turn_prompt = Some((Instant::now(), Value::Null, Resend::Stopped));
         let lost = "unknown_execution: do not resend accepted input; ... (nothing was submitted). Send `/discard x` here";
-        b.failed(Call::Prompt { started: Instant::now(), prompt: prompt.clone(), retried: false }, "Internal error", Some(lost));
+        b.failed(Call::Prompt { started: Instant::now(), prompt: prompt.clone(), retried: false, tries: 0 }, "Internal error", Some(lost));
         assert!(matches!(b.lost_turn_prompt, Some((_, _, Resend::Yes))));
         b.lost_turn_discarded("local-abc", Ok(()));
         assert!(matches!(b.calls.values().next(), Some(Call::Prompt { retried: true, .. })));
@@ -3057,7 +3121,7 @@ mod tests {
 
         // A refusal Hermes reports as "Internal error" shows its reason instead.
         b.in_turn = true;
-        b.failed(Call::Prompt { started: Instant::now(), prompt: Value::Null, retried: true }, "Internal error", Some("admitted_turn_failed"));
+        b.failed(Call::Prompt { started: Instant::now(), prompt: Value::Null, retried: true, tries: 0 }, "Internal error", Some("admitted_turn_failed"));
         drop(b);
         let results: Vec<String> = BufReader::new(lines).lines()
             .map(|l| serde_json::from_str::<Value>(&l.unwrap()).unwrap())
@@ -3066,6 +3130,100 @@ mod tests {
             .collect();
         // The stopped turn ends like a Claude interrupt, with no error text.
         assert_eq!(results, [LOST_ACCEPTED_TURN.to_owned(), String::new(), "admitted_turn_failed".to_owned()]);
+        let _ = child.kill();
+    }
+
+    #[test]
+    fn a_turn_hermes_failed_before_any_tool_is_sent_again() {
+        let (mut child, mut hermes, input, rx, sent) = scripted_seen();
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 0, "result": {} }));
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 1, "result": { "sessionId": "s1", "modes": { "currentModeId": "dont_ask" } } }));
+        std::thread::sleep(Duration::from_millis(100));
+        input.send(json!({ "type": "user", "message": { "role": "user", "content": "wake up" } }).to_string()).unwrap();
+        let first = next_matching(&sent, "the prompt", |v| v["method"] == "session/prompt");
+        // Hermes' gateway could not get the session's MCP servers ready in time, and says only this.
+        let failed = json!({ "jsonrpc": "2.0", "id": first["id"], "error": { "code": -32603, "message": "Internal error", "data": { "details": TURN_FAILED } } });
+        hermes_says(&mut hermes, failed);
+        let failed_at = Instant::now();
+        let note = next_matching(&rx, "the retry note", |v| v["type"] == "assistant" || v["type"] == "result");
+        assert_eq!(note["type"], "assistant", "the turn ended instead: {note}");
+        assert!(note["message"]["content"][0]["text"].as_str().unwrap().contains("try 1 of 3"), "{note}");
+        // The wake-up goes again on its own, and that turn's ending is the turn's ending.
+        let again = next_matching(&sent, "the prompt sent again", |v| v["method"] == "session/prompt");
+        assert_eq!(again["params"], first["params"]);
+        assert_ne!(again["id"], first["id"]);
+        // On its own clock, not on the next nudge's wake-up (a minute away outside tests).
+        assert!(failed_at.elapsed() < TURN_NUDGE, "sent again only after {:?}", failed_at.elapsed());
+        let update = |u: Value| json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "s1", "update": u } });
+        hermes_says(&mut hermes, update(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Awake." } })));
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": again["id"], "result": { "stopReason": "end_turn" } }));
+        let result = next_matching(&rx, "result", |v| v["type"] == "result");
+        assert_eq!(result["subtype"], "success", "{result}");
+        drop(input);
+        drop(hermes);
+        let _ = child.kill();
+    }
+
+    #[test]
+    fn a_failed_turn_is_retried_only_before_any_tool_and_only_a_few_times() {
+        let dir = std::env::temp_dir().join(format!("hq-hermes-unstarted-{}", std::process::id()));
+        let opts = SpawnOptions { cwd: dir.to_string_lossy().into_owned(), resume: None, permission_mode: None, model: None, effort: None, fork: false, auto_tasks: false, max_agents: None, api_key: false, mcp: false, cell_key: None };
+        let mut sink = if cfg!(windows) { Command::new("findstr") } else { Command::new("cat") };
+        if cfg!(windows) {
+            sink.arg("^");
+        }
+        sink.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+        hide_console(&mut sink);
+        let mut child = sink.spawn().unwrap();
+        let (lines, out) = std::io::pipe().unwrap();
+        let mut b = Bridge::new(child.stdin.take().unwrap(), out, dir, opts, json!([]), mpsc::channel().0);
+        b.session = Some("local-abc".into());
+        let prompt = json!({ "sessionId": "local-abc", "prompt": [{ "type": "text", "text": "go" }] });
+        let fail = |b: &mut Bridge, tries: usize| {
+            b.failed(Call::Prompt { started: Instant::now(), prompt: prompt.clone(), retried: false, tries }, "Internal error", Some(TURN_FAILED));
+        };
+
+        // Each failure before a tool waits, with the turn still open, then goes again.
+        b.in_turn = true;
+        for tries in 0..UNSTARTED_RETRIES.len() {
+            fail(&mut b, tries);
+            assert!(b.in_turn && b.calls.is_empty());
+            assert_eq!(b.prompt_retry.as_ref().map(|r| r.tries), Some(tries + 1));
+            b.resend_prompt();
+            assert!(b.prompt_retry.is_none());
+            let (_, resent) = b.calls.drain().next().expect("the prompt sent again");
+            assert!(matches!(resent, Call::Prompt { tries: t, .. } if t == tries + 1));
+        }
+        // Out of tries: the turn ends with Hermes' error.
+        fail(&mut b, UNSTARTED_RETRIES.len());
+        assert!(!b.in_turn && b.prompt_retry.is_none());
+
+        // A turn that ran a tool may have done something: never sent again.
+        b.in_turn = true;
+        b.turn_acted = true;
+        fail(&mut b, 0);
+        assert!(!b.in_turn && b.prompt_retry.is_none());
+        b.turn_acted = false;
+
+        // Stop while the prompt is with Hermes: a failure reported after it is not sent again.
+        b.in_turn = true;
+        b.control("stop", &json!({ "subtype": "interrupt" }));
+        fail(&mut b, 0);
+        assert!(!b.in_turn && b.prompt_retry.is_none() && b.calls.is_empty());
+        b.turn_stopped = false;
+
+        // Stop while it waits ends the turn as stopped, and nothing goes to Hermes.
+        b.in_turn = true;
+        fail(&mut b, 0);
+        b.control("stop", &json!({ "subtype": "interrupt" }));
+        assert!(!b.in_turn && b.prompt_retry.is_none() && b.calls.is_empty());
+        drop(b);
+        let results: Vec<Value> = BufReader::new(lines).lines()
+            .map(|l| serde_json::from_str::<Value>(&l.unwrap()).unwrap())
+            .filter(|v| v["type"] == "result")
+            .collect();
+        let shown: Vec<(&str, &str)> = results.iter().map(|v| (v["subtype"].as_str().unwrap(), v["result"].as_str().unwrap_or_default())).collect();
+        assert_eq!(shown, [("error", TURN_FAILED), ("error", TURN_FAILED), ("error", TURN_FAILED), ("error_during_execution", "")]);
         let _ = child.kill();
     }
 
