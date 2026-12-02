@@ -173,10 +173,13 @@ first prompt and latest reply. Type to search, and click a session to jump to it
   amber. Click a row to open that session in the grid; **Open all** and **Dock all** move them
   together. When the starter is collapsed or closed, they go back to the dock. A collapsed
   session that another open session started sits in that session's tray instead of the dock.
+- **Layout:** the layout button in the top bar picks **Free** (the default: drag headers to
+  move or swap sessions, drag edges and corners to resize them) or **By project** (one row or
+  column per project, and a row folds down to its headers). See docs/REFERENCE.md.
 - **Orchestrator columns:** the pin button in the tile header pins a session as an
   orchestrator. Each pinned session gets a full-height column, side by side, and the other
   sessions stack in a strip on the right (drag the gaps to resize). Pinned columns take the
-  place of the spotlight while any is open. Above each column, a bar shows how many of the
+  place of the layout while any is open. Above each column, a bar shows how many of the
   sessions it started are done, and turns amber while one of them waits on you; the × there
   unpins it. Pinning is your choice and is kept across restarts: starting sessions never pins
   one.
@@ -261,7 +264,7 @@ To update straight away, click the **Update** button that appears in the top bar
   tasks) asks first, and lists them. Esc or **Keep HQ open** keeps it. If the page does not
   answer, a second close a few seconds later goes through.
 - **Sessions agents start:** the setting of that name in Settings opens them docked (the
-  default), full size or small (half width, smaller text).
+  default) or full size.
 - **Your board is saved.** Close HQ and everything comes back next time: tiles, history and
   unsent drafts. A reopened session uses no memory until you send it a message.
 - **Only open folders you trust.** HQ runs Claude without Claude's "do you trust this folder?"

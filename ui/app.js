@@ -303,7 +303,7 @@ class Cell {
   constructor({ cwd, sessionId = null, model = null, effort = null, title = '', aiTitle = false,
     customTitle = null, renamePending = false, detail, clean, progress = false, fork = false, collapsed = false,
     missing = false, remote = null, bridgeSessionId = null, draft = '', backend = 'claude', resumeAfterUpdate = false, resumeQueued = null, api = false, apiKey = false, afk = null, afkLog = null, launched = false, remoteOwn = false, busySend = null, oneSentence = false,
-    hqId = null, spawnedBy = null, lineage = null, drivenBy = null, deputyLeftIds = null, colorCwd = null, depth = 0, hosted = null, spot = false, orch = false, group = null, flexW = 1, flexH = 1 }) {
+    hqId = null, spawnedBy = null, lineage = null, drivenBy = null, deputyLeftIds = null, colorCwd = null, depth = 0, hosted = null, orch = false, group = null, flexW = 1, flexH = 1, rect = null, laneW = 1 }) {
     this.cwd = cwd;
     // A session a session host kept running while HQ restarted: { id, startedMs }. reattach() connects to it.
     this.hosted = hosted;
@@ -364,11 +364,12 @@ class Cell {
     this.taskLine = '';            // "3/7": the task list at a glance, in the header
     this.sideTaskLine = '';        // the same without the live tool name, for the sidebar (which a change rebuilds)
     this.collapsed = !!collapsed;  // only the header shows, in the dock under the grid
-    this.spot = !!spot;            // in the spotlight: the main pane, with the other sessions in a strip beside it (layout.js)
     this.orch = !!orch;            // pinned as an orchestrator: a full-height column of its own (layout.js)
     this.group = typeof group === 'string' && /^g[0-9a-z]{1,8}$/.test(group) ? group : null; // cells in a group sit together
-    this.flexW = sanitizeWeight(flexW); // its share of a row's width, dragged with a splitter
-    this.flexH = sanitizeWeight(flexH); // its share of the spotlight strip's height
+    this.flexW = sanitizeWeight(flexW); // its share of the orchestrator columns' width, dragged with a splitter
+    this.flexH = sanitizeWeight(flexH); // its share of the strip's height beside the orchestrator columns
+    this.rect = collapsed ? null : sanitizeTile(rect); // its place in the free layout, on the grid of tiles.js (layout.js)
+    this.laneW = sanitizeWeight(laneW); // its share of its project's lane in the By project view
     this.savedScroll = null;       // [scrollTop, stickToBottom] from when the chat was collapsed
     this.expandedAt = 0;
     this.missing = !!missing;      // the folder was gone at startup: the cell stays, with its composer off
@@ -495,7 +496,6 @@ class Cell {
     this.busyChip = el.querySelector('.act-busysend');
     this.missingBar = el.querySelector('.missing-bar');
     this.afkBtn = el.querySelector('.act-afk');
-    this.spotBtn = el.querySelector('.act-spot');
     this.orchBtn = el.querySelector('.act-orch');
     this.groupBtn = el.querySelector('.act-group');
 
@@ -512,7 +512,6 @@ class Cell {
     this.applyProgressView();
     this.applyWaitingMode();
     this.applyCollapsed();
-    this.applySpot();
     this.applyOrch();
     this.applyGroup();
     this.applyMissing();
@@ -578,7 +577,6 @@ class Cell {
     const moreBtn = el.querySelector('.act-more');
     moreBtn.addEventListener('click', e => { e.stopPropagation(); openMenu(moreBtn, this, menuEl => buildMoreMenu(menuEl, this)); });
     el.querySelector('.act-max').addEventListener('click', () => toggleMaximize(this));
-    this.spotBtn.addEventListener('click', () => toggleSpot(this));
     this.orchBtn.addEventListener('click', () => toggleOrch(this));
     this.groupBtn.addEventListener('click', e => { e.stopPropagation(); openMenu(this.groupBtn, this, menuEl => buildGroupMenu(menuEl, this)); });
     wireCellDrag(this);
@@ -957,14 +955,6 @@ class Cell {
     this.el.classList.toggle('collapsed', this.collapsed);
     this.collapseBtn.querySelector('.codicon').className = `codicon codicon-${this.collapsed ? 'chrome-restore' : 'chrome-minimize'}`;
     this.collapseBtn.title = keyLabel(this.collapsed ? 'Expand (Ctrl+Shift+M)' : 'Collapse to the dock (Ctrl+Shift+M)');
-  }
-
-  /** The star button: lit while the session is in the spotlight's main pane. */
-  applySpot() {
-    this.el.classList.toggle('spot', this.spot);
-    this.spotBtn.classList.toggle('on', this.spot);
-    this.spotBtn.querySelector('.codicon').className = `codicon codicon-${this.spot ? 'star-full' : 'star-empty'}`;
-    this.spotBtn.title = this.spot ? 'Leave the spotlight' : 'Spotlight: give this session the main pane';
   }
 
   /** The pin button: lit while the session has an orchestrator column of its own. */
@@ -4731,9 +4721,9 @@ function addCell(opts, { restore = false, batch = false, background = false } = 
   // A session another session started wears its starter's project colour (see Cell.colorCwd).
   const parent = !restore && opts.spawnedBy ? app.cells.find(c => c.hqId === opts.spawnedBy) : null;
   if (parent) opts = { ...opts, colorCwd: parent.colorCwd || parent.cwd };
-  // Settings > Started sessions: smaller than their starter, or tucked in its tray, as they rarely need the user.
+  // Settings > Started sessions: tucked in the starter's tray (the default), as they rarely need the user.
+  // Opened, they take a full place in the grid like any other session.
   if (!restore && opts.spawnedBy && app.settings.childCells === 'dock') opts = { ...opts, collapsed: true };
-  if (!restore && opts.spawnedBy && app.settings.childCells === 'small') opts = { ...opts, flexW: 0.5, flexH: 0.5 };
   const cell = new Cell(opts);
   // A session another session started joins its group, made now if it has none, so related work sits together.
   const starter = !restore && cell.spawnedBy && !cell.group ? app.cells.find(c => c.hqId === cell.spawnedBy) : null;
@@ -6214,6 +6204,7 @@ document.addEventListener('mousedown', e => {
   if (!tokensPanel.classList.contains('hidden') && !tokensPanel.contains(e.target) && !e.target.closest('#tokens-btn')) closeTokens();
 });
 $('#tokens-btn').addEventListener('click', () => (tokensPanel.classList.contains('hidden') ? openTokens() : closeTokens()));
+$('#layout-btn').addEventListener('click', e => { e.stopPropagation(); openMenu(e.currentTarget, null, buildLayoutMenu); });
 
 // ======================================================================================
 // Settings: what used to be environment variables, plus the theme and notifications
@@ -6230,12 +6221,12 @@ const CUSTOM_COLORS = [['--accent', 'Accent'], ['--link', 'Links'], ['--claude',
   ['--hl-keyword', 'Code: keywords'], ['--hl-string', 'Code: strings'], ['--hl-function', 'Code: functions'], ['--hl-comment', 'Code: comments']];
 // The cell header's buttons that can be hidden: [class, label].
 const HEAD_BUTTONS = [['act-afk', 'AFK'], ['act-handoff', 'Handoff'], ['act-detail', 'Detail level'], ['act-progress', 'Progress'], ['act-waiting', 'Waiting mode'], ['act-code', 'VS Code'],
-  ['act-terminal', 'Terminal'], ['act-reveal', FILE_MANAGER], ['act-group', 'Group'], ['act-spot', 'Spotlight'], ['act-orch', 'Orchestrator column'], ['act-collapse', 'Collapse'], ['act-max', 'Maximize'], ['act-close', 'Close']];
-const DEFAULT_PINNED = ['act-detail', 'act-waiting', 'act-progress', 'act-spot', 'act-orch', 'act-collapse', 'act-close'];
+  ['act-terminal', 'Terminal'], ['act-reveal', FILE_MANAGER], ['act-group', 'Group'], ['act-orch', 'Orchestrator column'], ['act-collapse', 'Collapse'], ['act-max', 'Maximize'], ['act-close', 'Close']];
+const DEFAULT_PINNED = ['act-detail', 'act-waiting', 'act-progress', 'act-orch', 'act-collapse', 'act-close'];
 // Pinned once on boards saved before they were pinned by default; unpinning one afterwards sticks.
 const ALWAYS_PINNED_ONCE = ['act-detail', 'act-waiting'];
 /** Buttons a collapsed cell hides (style.css, .cell.collapsed); its "…" menu leaves them out too. */
-const COLLAPSED_HIDES = ['act-detail', 'act-handoff', 'act-progress', 'act-waiting', 'act-code', 'act-reveal', 'act-spot', 'act-orch', 'act-max'];
+const COLLAPSED_HIDES = ['act-detail', 'act-handoff', 'act-progress', 'act-waiting', 'act-code', 'act-reveal', 'act-orch', 'act-max'];
 /** The header's window buttons: "…" sits just before the first of them. */
 const WINDOW_BUTTONS = ['act-collapse', 'act-max', 'act-close'];
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -6286,9 +6277,9 @@ function sanitizeSettings(x) {
     mcpSpawn: v.mcpSpawn !== false, // agents may start sessions
     mcpExternal: v.mcpExternal === true, // installed machine-wide: agents outside HQ may call the tools too
     // The most sessions started by agents that are open at once.
-    // How sessions an agent starts open: 'full' like any other, 'small' (half the width, smaller text) or 'dock' (collapsed,
-    // into the starter's tray while the starter is open, else the dock).
-    childCells: ['full', 'small', 'dock'].includes(v.childCells) ? v.childCells : 'dock',
+    // How sessions an agent starts open: 'full' like any other, or 'dock' (collapsed, into the starter's tray while the
+    // starter is open, else the dock). Boards saved with the old 'small' (half size) dock them.
+    childCells: v.childCells === 'full' ? 'full' : 'dock',
     mcpMaxSpawned: Number.isInteger(v.mcpMaxSpawned) && v.mcpMaxSpawned >= 0 && v.mcpMaxSpawned <= MCP_MAX_SPAWNED_CAP ? v.mcpMaxSpawned : MCP_DEFAULT_MAX_SPAWNED,
   };
 }
@@ -6331,7 +6322,6 @@ function applyAppearance() {
     `.cell-head > .act-more { order: ${2 * (firstWindow < 0 ? shown.length : firstWindow)}; }`].join('\n');
   document.body.classList.toggle('fade-buttons', buttonReveal === 'near');
   document.body.classList.toggle('hover-buttons', buttonReveal === 'hover');
-  document.body.classList.toggle('small-children', app.settings.childCells === 'small');
   if (buttonReveal !== 'near') clearButtonFade();
   renderUsage();
 }
@@ -6617,8 +6607,8 @@ function renderSettings() {
     row('Agents per session', 'The most subagents one Claude session runs at once, workflows included; more are refused until one finishes. For sessions started from now on. 0 is no limit.', maxAgents),
     row('HQ tools for sessions', 'Gives every session HQ\'s own MCP server (mcp__hq__*): it can list, start, message and wait for other sessions, share notes, claim files and schedule messages. Starting, messaging and stopping sessions still asks for permission like any other tool. For sessions started from now on.', toggle(app.settings.mcp, v => changeSetting('mcp', v))),
     app.settings.mcp ? row('Let agents start sessions', `A session can open new sessions (Claude, Codex or Hermes) as cells, up to ${MCP_MAX_DEPTH} levels deep. Like every session, they run without permission prompts.`, toggle(app.settings.mcpSpawn, v => changeSetting('mcpSpawn', v))) : null,
-    app.settings.mcp && app.settings.mcpSpawn ? row('Sessions agents start', 'They join their starter\'s group and wear its project colour. Small and Docked keep them out of the way, as they rarely need you. Docked ones sit in a tray in their starter, where a question or permission one asks opens for you to answer without opening it.',
-      select(app.settings.childCells, [['full', 'Full size'], ['small', 'Small'], ['dock', 'Docked']], v => changeSetting('childCells', v))) : null,
+    app.settings.mcp && app.settings.mcpSpawn ? row('Sessions agents start', 'They join their starter\'s group and wear its project colour. Docked keeps them out of the way, as they rarely need you: they sit in a tray in their starter, where a question or permission one asks opens for you to answer without opening it. Opened from the tray, a session takes a full place in the grid.',
+      select(app.settings.childCells, [['full', 'Full size'], ['dock', 'Docked']], v => changeSetting('childCells', v))) : null,
     app.settings.mcp && app.settings.mcpSpawn ? row('Sessions agents can open', 'The most sessions started by agents that can be open at once. Closing one makes room.', mcpMax) : null,
     app.settings.mcp ? row('HQ tools everywhere', 'Adds HQ\'s tools to every Claude Code, Codex and Hermes on this computer, so agents started in a terminal or an editor can see and start HQ sessions too while HQ is open. Agents pick it up the next time they start.', mcpInstallControl()) : null,
     row('API key for API credits', "A session that hits your plan's usage limit can carry on with this Claude Console key, from its limit card, until the plan's usage is back. A new Claude session can also run on it from its first message: click the key button next to its MCP button before sending. Max and Team plans' monthly API credits pay only for a key from the Console organization linked in claude.ai's billing settings; any other key is billed as usual. Kept in the system keychain (Credential Manager on Windows, Keychain on macOS), never in the board.", apiKeyControl()),
@@ -7106,11 +7096,12 @@ function flushState() {
       progress: c.progressView || undefined,
       fork: c.fork || undefined,
       collapsed: c.collapsed || undefined,
-      spot: c.spot || undefined,
       orch: c.orch || undefined,
       group: c.group || undefined,
       flexW: c.flexW !== 1 ? c.flexW : undefined,
       flexH: c.flexH !== 1 ? c.flexH : undefined,
+      rect: c.rect && !c.collapsed ? c.rect : undefined,
+      laneW: c.laneW !== 1 ? c.laneW : undefined,
       remote: c.remote === true ? true : undefined,
       bridgeSessionId: c.bridgeSessionId || undefined,
       draft: c.input.value.trim() ? c.input.value : undefined,

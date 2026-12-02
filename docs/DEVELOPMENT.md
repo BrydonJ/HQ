@@ -158,6 +158,9 @@ ui/codex.js      what Codex cells do differently: their model list, commands, de
 ui/hermes.js     what Hermes cells do differently: their model list, commands, defaults, modes
 ui/afk.js        AFK mode: tells sessions you are away, answers or defers their prompts, nudges
                  them on and lists what it did once you are back
+ui/layout.js     the board: free layout, By project lanes, orchestrator columns, splitters,
+                 moving and resizing cells, groups, the glide between layouts
+ui/tiles.js      the free layout's geometry: placing, resizing and freeing cells on a snap grid
 ui/render.js     markdown (raw HTML escaped, http(s) links only; incremental while streaming),
                  tool rows, line diffs, images, project colors
 ui/style.css     slate and pastel look, and a light theme

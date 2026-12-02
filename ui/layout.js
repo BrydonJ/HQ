@@ -1,38 +1,49 @@
 'use strict';
 
 // ======================================================================================
-// Board layout: the grid, the spotlight, splitters, groups, moving cells, and the motion
+// Board layout: the free layout, the By project view, splitters, groups, moving cells, motion
 // ======================================================================================
 //
-// The open cells fill rows that keep them near square (chooseRows). Cells in the spotlight take a
-// main pane and the rest stack in a strip beside it. Sessions pinned as orchestrators take precedence
-// over the spotlight: each gets a full-height column, side by side, with the rest in the strip.
+// Three views (boardSizes.view, picked from the layout button in the top bar):
+// - Free ('free', the default): each open cell has a rectangle on a snap grid (tiles.js), kept on
+//   the cell as `rect`. Drag a header onto another cell to swap the two, or into empty space to
+//   move it there; drag a cell's edges or corners to resize it (cells sharing that edge follow).
+//   A new cell takes empty space or half of its starter; a cell that leaves gives its space to a
+//   neighbour. Fill gaps and Auto arrange tidy the board.
+// - By project, in rows ('rows') or columns ('cols'): one lane per project (a started session wears
+//   its starter's project), its cells side by side, with splitters between lanes and between cells.
+//   A row folds down to its headers. Cells move within their own lane.
+// Sessions pinned as orchestrators take precedence over the view: each gets a full-height column,
+// side by side, with the rest stacked in a strip beside them.
 // Docked sessions sit in the dock under the grid, or in their starter's tray while it is open.
-// Splitters in the gaps resize cells, rows, columns and the strip; the sizes are flex-grow weights kept on each cell (width in a row, height in the
-// strip), per row count, and for the strip. A header can be dragged to move its cell. Cells in a
-// group always sit together, so dragging one past another cell moves the whole group.
+// Cells in a group are ringed in its colour.
 //
 // Every change the user makes glides into place (FLIP: measure each cell, lay out, then animate it
 // from where it was). Window resizes and the startup restore lay out at once.
 //
-// Loaded before app.js; its functions use app.js's globals (app, grid, dock, board, menuState,
-// focusCell, saveState, renderSidebar, refreshMenu, closeMenu) only once called.
+// Loaded after tiles.js and before app.js; its functions use app.js's globals (app, grid, dock,
+// board, menuState, focusCell, saveState, renderSidebar, refreshMenu, closeMenu, menuCheck,
+// projectKey, baseName) only once called.
 
 const LAYOUT_MS = 240;
 const LAYOUT_EASE = 'cubic-bezier(0.2, 0.8, 0.2, 1)';
 const MIN_W = 220;            // the narrowest a splitter drag leaves a cell or the strip
 const MIN_H = 110;            // and the shortest
 const DRAG_START_PX = 5;      // a header press moves this far before it becomes a drag (clicks still rename, expand, maximize)
-const DEFAULT_STRIP = 0.28;   // the strip's share of the board's width in the spotlight
+const DEFAULT_STRIP = 0.28;   // the strip's share of the board's width beside orchestrator columns
+const FREE_GAP = 6;           // the gap between cells (and round the board) in the free layout, in pixels
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
-// Sizes dragged with the splitters that belong to no cell: row heights per arrangement ("g3" is the
-// grid with 3 rows, "s2" the spotlight pane with 2), and the strip's share of the width.
-const boardSizes = { rows: {}, strip: DEFAULT_STRIP };
-const rowPool = { g: [], s: [] };      // row elements, reused so a layout moves as little as it can
+// The board's own settings: the view, the strip's share of the width beside orchestrator columns,
+// each project lane's weight (projectKey -> weight), and the lanes folded to their headers.
+const boardSizes = { view: 'free', strip: DEFAULT_STRIP, lanes: {}, folded: [] };
 const splitPool = new Map();           // key -> splitter element, kept while the layout uses it
-const spotMain = h('div', { class: 'spot-main' });
-const spotStrip = h('div', { class: 'spot-strip' });
+const spotMain = h('div', { class: 'spot-main' });   // the orchestrator columns
+const spotStrip = h('div', { class: 'spot-strip' }); // and the strip of other sessions beside them
+const freeUnder = h('div', { class: 'free-under' }); // the free layout's empty spaces, under the cells
+const freeOver = h('div', { class: 'free-over' });   // and its resize handles, over them
+const lanePool = new Map();            // projectKey -> { el, rail, cells }: a By project lane
+let freePlaced = new Map();            // cell -> the rectangle it had in the last free layout
 const flips = new Map();               // element -> its running layout animation
 let cellDrag = null;                   // a cell being dragged to a new place
 let dropSlot = null;                   // the outline of where the dragged cell lands
@@ -101,42 +112,40 @@ function layout(animate = true) {
   // Preserve scroll positions: re-parenting a scroller can reset it.
   const scrolls = shown.map(c => [c, c.msgs.scrollTop, c.stickToBottom]);
   const used = new Set();
-  const rect = grid.getBoundingClientRect(); // after the dock is filled, which takes its height
   const orchs = shown.filter(c => c.orch);
   const columns = orchs.length > 0;
-  const spot = columns ? [] : shown.filter(c => c.spot);
-  const rest = shown.filter(c => !c.orch && !(c.spot && !columns));
-  const spotlight = !columns && spot.length > 0 && rest.length > 0;
-  grid.classList.toggle('spotlight', spotlight);
+  const view = columns ? 'columns' : boardSizes.view;
   grid.classList.toggle('columns', columns);
+  grid.classList.toggle('free', view === 'free');
+  grid.classList.toggle('lanes', view === 'rows' || view === 'cols');
+  grid.classList.toggle('lanes-cols', view === 'cols');
   if (columns) {
     // Each orchestrator a full-height column with its progress on top; the rest down the strip.
+    const rest = shown.filter(c => !c.orch);
     setKids(spotMain, orchColumns(orchs, used));
     if (rest.length) {
       const share = boardSizes.strip;
       setKids(spotStrip, chain(rest, 'y', used));
-      spotMain.style.flexGrow = 2 * (1 - share);
+      spotMain.style.flexGrow = 2 * (1 - share); // averaging 1, as asGrows does
       spotStrip.style.flexGrow = 2 * share;
       setKids(grid, [spotMain, splitter('strip', 'x', used), spotStrip]);
     } else {
       spotMain.style.flexGrow = 1;
       setKids(grid, [spotMain]);
     }
-  } else if (spotlight) {
-    const share = boardSizes.strip;
-    setKids(spotMain, rowsOf(spot, rect.width * (1 - share), rect.height, 's', used));
-    setKids(spotStrip, chain(rest, 'y', used));
-    spotMain.style.flexGrow = 2 * (1 - share); // averaging 1, as asGrows does
-    spotStrip.style.flexGrow = 2 * share;
-    setKids(grid, [spotMain, splitter('strip', 'x', used), spotStrip]);
+  } else if (view === 'free') {
+    for (const c of shown) c.el.style.flexGrow = '';
+    freeLayout(shown);
+    setKids(grid, [freeUnder, ...shown.map(c => c.el), freeOver]);
   } else {
-    setKids(grid, rowsOf(shown, rect.width, rect.height, 'g', used));
+    setKids(grid, laneLayout(shown, view === 'cols', used));
   }
   for (const key of splitPool.keys()) if (!used.has(key)) splitPool.delete(key);
 
   // Maximized: only the maximized cell and the boxes around it stay on screen (style.css).
   const max = app.maximized && app.maximized.el;
-  for (const box of [spotMain, spotStrip, ...rowPool.g, ...rowPool.s, ...app.cells.map(c => c.colEl).filter(Boolean)]) box.classList.toggle('has-max', !!max && box.contains(max));
+  const boxes = [spotMain, spotStrip, ...app.cells.map(c => c.colEl).filter(Boolean), ...[...lanePool.values()].flatMap(l => [l.el, l.cells])];
+  for (const box of boxes) box.classList.toggle('has-max', !!max && box.contains(max));
   for (const c of shown) c.el.classList.toggle('max', c.el === max);
   // A move or a closed cell can change which session leads a group, and so its colour.
   for (const c of app.cells) if (c.group) c.applyGroup();
@@ -161,8 +170,8 @@ const ringPool = [];
 
 /**
  * Draws one ring around each group's cells, in the gaps outside them, so the cells inside a group
- * have no line between them. A group that wraps onto the next row (or sits in both the spotlight
- * pane and the strip) gets a ring per run of neighbours. `smooth`: the rings glide with the cells.
+ * have no line between them. A group whose cells are not all neighbours (or that sits in both the
+ * orchestrator columns and the strip) gets a ring per run of neighbours. `smooth`: the rings glide with the cells.
  */
 function placeRings(smooth) {
   const b = board.getBoundingClientRect();
@@ -172,8 +181,12 @@ function placeRings(smooth) {
     const r = cellDrag && c === cellDrag.cell ? cellDrag.slot : c.el.getBoundingClientRect();
     if (!c.group || !r.width || !r.height) { run = null; continue; }
     const p = run && run.last;
+    // Side by side with the same height, or stacked with the same width, and touching (in the free
+    // layout two cells can line up with another between them).
+    const touch = (a, b) => Math.abs(a - b) < 2 * FREE_GAP;
     const nextTo = p && run.group === c.group && p.parent === c.el.parentElement
-      && ((Math.abs(p.r.top - r.top) < 1 && Math.abs(p.r.height - r.height) < 1) || (Math.abs(p.r.left - r.left) < 1 && Math.abs(p.r.width - r.width) < 1));
+      && ((Math.abs(p.r.top - r.top) < 1 && Math.abs(p.r.height - r.height) < 1 && (touch(p.r.right, r.left) || touch(r.right, p.r.left)))
+        || (Math.abs(p.r.left - r.left) < 1 && Math.abs(p.r.width - r.width) < 1 && (touch(p.r.bottom, r.top) || touch(r.bottom, p.r.top))));
     if (nextTo) {
       Object.assign(run, { left: Math.min(run.left, r.left), top: Math.min(run.top, r.top), right: Math.max(run.right, r.right), bottom: Math.max(run.bottom, r.bottom) });
     } else {
@@ -199,30 +212,253 @@ function placeRings(smooth) {
   for (const ring of ringPool.slice(runs.length)) { ring.classList.remove('on', 'smooth'); ring.remove(); }
 }
 
-/** Rows of cells for the grid ('g') or the spotlight pane ('s'), with splitters between them. */
-function rowsOf(cells, width, height, mode, used) {
-  if (!cells.length) return [];
-  const counts = distribute(cells.length, chooseRows(cells.length, width, height));
-  const key = mode + counts.length;
-  const weights = asGrows(rowWeights(key, counts.length));
+// ---------- the free layout ----------
+
+/** One grid unit's size in pixels on the board as it is now. */
+function tileUnit() {
+  const r = grid.getBoundingClientRect();
+  return { w: Math.max(1, (r.width - FREE_GAP) / TILE_COLS), h: Math.max(1, (r.height - FREE_GAP) / TILE_ROWS) };
+}
+
+/** A rectangle's place on screen, as getBoundingClientRect gives one (style.css draws it the same way). */
+function tileToPx(t) {
+  const g = grid.getBoundingClientRect(), u = tileUnit();
+  const left = g.left + FREE_GAP + t.x * u.w, top = g.top + FREE_GAP + t.y * u.h;
+  const width = t.w * u.w - FREE_GAP, height = t.h * u.h - FREE_GAP;
+  return { left, top, width, height, right: left + width, bottom: top + height };
+}
+
+/** Puts an element on its rectangle: style.css turns these into a position (#grid.free). */
+function setTileVars(el, t) {
+  el.style.setProperty('--tx', t.x / TILE_COLS);
+  el.style.setProperty('--ty', t.y / TILE_ROWS);
+  el.style.setProperty('--tw', t.w / TILE_COLS);
+  el.style.setProperty('--th', t.h / TILE_ROWS);
+}
+
+/** The cells' rectangles, by hqId, as tiles.js takes them. */
+const tileMap = cells => Object.fromEntries(cells.filter(c => c.rect).map(c => [c.hqId, { ...c.rect }]));
+
+/**
+ * Gives every open cell a rectangle. Saved ones stay; the space of a cell that left (collapsed,
+ * closed, pinned) goes to a neighbour; a cell without one is placed (tiles.js). A board with no
+ * rectangles at all (the first run, or Auto arrange) is laid out in rows that keep cells near square.
+ */
+function syncTiles(shown) {
+  const unit = tileUnit();
+  const rects = {};
+  for (const c of shown) {
+    const t = sanitizeTile(c.rect);
+    if (t && tileFits(rects, t)) rects[c.hqId] = t;
+  }
+  const open = new Set(shown);
+  if (Object.keys(rects).length) {
+    for (const [c, t] of freePlaced) {
+      if (open.has(c) || Object.values(rects).some(o => tileOverlap(o, t))) continue;
+      const starter = c.parentCell();
+      tileAbsorb(rects, t, starter ? starter.hqId : null);
+    }
+    for (const c of shown) {
+      if (rects[c.hqId]) continue;
+      const starter = c.parentCell();
+      const key = projectKey(c.colorCwd || c.cwd);
+      const kin = shown.filter(o => o !== c && rects[o.hqId] && projectKey(o.colorCwd || o.cwd) === key).map(o => o.hqId);
+      if (!tilePlace(rects, c.hqId, { starter: starter && starter.hqId, kin, unit })) { for (const k of Object.keys(rects)) delete rects[k]; break; }
+    }
+  }
+  if (shown.length && !Object.keys(rects).length) {
+    const r = grid.getBoundingClientRect();
+    const counts = distribute(shown.length, chooseRows(shown.length, r.width || 1200, r.height || 800));
+    tileRows(counts).forEach((t, i) => { rects[shown[i].hqId] = t; });
+  }
+  for (const c of app.cells) c.rect = open.has(c) ? rects[c.hqId] || null : null;
+  freePlaced = new Map(shown.filter(c => c.rect).map(c => [c, { ...c.rect }]));
+}
+
+/** Lays the open cells on their rectangles, with the empty spaces marked and a resize handle on every edge. */
+function freeLayout(shown) {
+  syncTiles(shown);
+  for (const c of shown) if (c.rect) setTileVars(c.el, c.rect);
+  // Empty spaces, so the board shows where a cell can go.
+  const gaps = shown.length ? tileGaps(tileMap(shown)).filter(t => t.w >= TILE_MINW && t.h >= TILE_MINH) : [];
+  const gapEls = gaps.map((t, i) => {
+    const el = freeUnder.children[i] || h('div', { class: 'free-gap' }, h('span', { text: 'Empty: drag a session here, or Fill gaps from the layout button' }));
+    setTileVars(el, t);
+    return el;
+  });
+  setKids(freeUnder, gapEls);
+  setKids(freeOver, app.maximized ? [] : shown.filter(c => c.rect).map(c => { const f = resizeFrame(c); setTileVars(f, c.rect); return f; }));
+}
+
+/** A cell's resize handles: its four edges and four corners, laid over the gap around it. */
+function resizeFrame(cell) {
+  if (!cell.rzFrame) {
+    cell.rzFrame = h('div', { class: 'rz-frame' }, ...['t', 'b', 'l', 'r', 'tl', 'tr', 'bl', 'br'].map(edge => h('div', { class: `rz rz-${edge}`, 'data-edge': edge })));
+    cell.rzFrame.addEventListener('pointerdown', e => {
+      const handle = e.target.closest('.rz');
+      if (handle) resizeTile(e, cell, handle);
+    });
+  }
+  return cell.rzFrame;
+}
+
+/**
+ * Drags an edge or corner of a cell in the free layout, a grid unit at a time. Cells whose edge
+ * sits on the same line move with it, so a shared edge resizes both; a cell in the way stops it.
+ */
+function resizeTile(e, cell, handle) {
+  if (e.button !== 0 || app.maximized || cellDrag || !cell.rect) return;
+  e.preventDefault();
+  e.stopPropagation();
+  stopFlips();
+  const edge = handle.dataset.edge;
+  const cells = app.cells.filter(c => !c.collapsed && c.rect);
+  const snap = tileMap(cells);
+  const unit = tileUnit();
+  const x0 = e.clientX, y0 = e.clientY;
+  handle.setPointerCapture(e.pointerId);
+  const cursor = edge === 'l' || edge === 'r' ? 'x' : edge === 't' || edge === 'b' ? 'y' : edge === 'tl' || edge === 'br' ? 'nwse' : 'nesw';
+  document.body.classList.add(`resizing-${cursor}`);
+  handle.classList.add('active');
+  let frame = 0, last = e, changed = false;
+  const apply = () => {
+    frame = 0;
+    const du = Math.round((last.clientX - x0) / unit.w), dv = Math.round((last.clientY - y0) / unit.h);
+    let r = snap;
+    if (edge.includes('l')) r = tileMoveEdge(r, cell.hqId, 'l', du);
+    if (edge.includes('r')) r = tileMoveEdge(r, cell.hqId, 'r', du);
+    if (edge.includes('t')) r = tileMoveEdge(r, cell.hqId, 't', dv);
+    if (edge.includes('b')) r = tileMoveEdge(r, cell.hqId, 'b', dv);
+    let moved = false;
+    for (const c of cells) if (r[c.hqId] && !tileSame(c.rect, r[c.hqId])) { c.rect = r[c.hqId]; moved = true; }
+    if (moved) { changed = true; layout(false); }
+  };
+  const move = ev => { last = ev; if (!frame) frame = requestAnimationFrame(apply); };
+  const up = () => {
+    if (frame) { cancelAnimationFrame(frame); apply(); }
+    for (const type of ['pointermove', 'pointerup', 'pointercancel', 'lostpointercapture']) handle.removeEventListener(type, type === 'pointermove' ? move : up);
+    handle.classList.remove('active');
+    document.body.classList.remove(`resizing-${cursor}`);
+    if (changed) saveState();
+  };
+  handle.addEventListener('pointermove', move);
+  handle.addEventListener('pointerup', up);
+  handle.addEventListener('pointercancel', up);
+  handle.addEventListener('lostpointercapture', up);
+}
+
+/** Layout menu: grows cells into the empty spaces beside them. */
+function fillGaps() {
+  const shown = app.cells.filter(c => !c.collapsed && c.rect);
+  const rects = tileFill(tileMap(shown));
+  for (const c of shown) c.rect = rects[c.hqId];
+  layout();
+  saveState();
+}
+
+/** Layout menu: lays the open cells out afresh, in rows, in board order. */
+function autoArrange() {
+  for (const c of app.cells) c.rect = null;
+  freePlaced = new Map();
+  layout();
+  saveState();
+}
+
+// ---------- By project ----------
+
+/** The lane a cell sits in: its project, or its starter's (Cell.colorCwd). */
+const laneKey = c => projectKey(c.colorCwd || c.cwd);
+
+/**
+ * One lane per project, in the order the projects come on the board: a rail with the project's
+ * name (and, in rows, a fold button), then its cells side by side, with splitters between them.
+ */
+function laneLayout(shown, cols, used) {
+  const keys = [];
+  for (const c of shown) { const k = laneKey(c); if (!keys.includes(k)) keys.push(k); }
+  const folded = k => !cols && boardSizes.folded.includes(k);
+  const grows = asGrows(keys.map(k => boardSizes.lanes[k] || 1));
   const out = [];
-  let k = 0;
-  counts.forEach((count, r) => {
-    const row = rowPool[mode][r] || (rowPool[mode][r] = h('div', { class: 'row' }));
-    setKids(row, chain(cells.slice(k, k += count), 'x', used));
-    row.style.flexGrow = weights[r];
-    row.dataset.key = key;
-    row.dataset.index = r;
-    if (r) out.push(splitter(`${key}-${r}`, 'y', used));
-    out.push(row);
+  keys.forEach((k, i) => {
+    const cells = shown.filter(c => laneKey(c) === k);
+    const lane = laneOf(k);
+    const name = baseName(cells[0].colorCwd || cells[0].cwd) || cells[0].cwd;
+    const isFolded = folded(k);
+    lane.el.style.setProperty('--proj', cells[0].color);
+    lane.el.classList.toggle('folded', isFolded);
+    lane.el.style.flexGrow = grows[i];
+    lane.rail.title = `${cells[0].colorCwd || cells[0].cwd}\n${cells.length} session${cells.length === 1 ? '' : 's'}`;
+    lane.rail.replaceChildren(...[
+      cols ? null : h('button', {
+        class: 'icon-btn lane-fold', type: 'button', title: isFolded ? 'Unfold this row' : 'Fold this row to its headers',
+        'aria-label': isFolded ? `Unfold ${name}` : `Fold ${name}`, onclick: () => toggleLaneFold(k),
+      }, icon(isFolded ? 'chevron-right' : 'chevron-down')),
+      h('span', { class: 'lane-name', text: name }),
+      h('span', { class: 'lane-count', text: String(cells.length) }),
+    ].filter(Boolean));
+    setKids(lane.cells, chain(cells, cols ? 'y' : 'x', used, c => c.laneW));
+    if (i) {
+      const split = splitter(`lane-${k}`, cols ? 'x' : 'y', used);
+      split.classList.toggle('off', isFolded || folded(keys[i - 1])); // a folded row keeps its height
+      out.push(split);
+    }
+    out.push(lane.el);
   });
   return out;
 }
 
-/** Cells in a line ('x' across a row, 'y' down the strip), each sized by its own weight, with splitters between them. */
-function chain(cells, axis, used) {
+function laneOf(key) {
+  let lane = lanePool.get(key);
+  if (!lane) {
+    const rail = h('div', { class: 'lane-rail' });
+    const cells = h('div', { class: 'lane-cells' });
+    lane = { el: h('div', { class: 'lane', 'data-lane': key }, rail, cells), rail, cells };
+    lanePool.set(key, lane);
+  }
+  return lane;
+}
+
+/** Folds a project's row down to its sessions' headers, or opens it again. */
+function toggleLaneFold(key) {
+  const i = boardSizes.folded.indexOf(key);
+  if (i >= 0) boardSizes.folded.splice(i, 1);
+  else boardSizes.folded.push(key);
+  layout();
+  saveState();
+}
+
+// ---------- the layout menu ----------
+
+/** Picks the board's view: 'free', 'rows' or 'cols'. */
+function setBoardView(view) {
+  if (boardSizes.view === view) return;
+  boardSizes.view = view;
+  layout();
+  saveState();
+}
+
+/** The layout button's menu, in the top bar: the view, and tidying the free layout. */
+function buildLayoutMenu(menuEl) {
+  const v = boardSizes.view;
+  const item = (name, desc, ico, run) => h('button', { class: 'menu-item', onclick: () => { closeMenu(); run(); } },
+    icon(ico), h('span', { class: 'menu-main' }, h('span', { class: 'name', text: name }), h('span', { class: 'desc', text: desc })));
+  const pinned = app.cells.some(c => c.orch && !c.collapsed);
+  menuEl.append(...[
+    h('div', { class: 'menu-title', text: 'Layout' }),
+    menuCheck(v === 'free', 'Free', 'Drag headers to move, edges to resize', () => setBoardView('free')),
+    menuCheck(v === 'rows', 'By project: rows', 'One row per project', () => setBoardView('rows')),
+    menuCheck(v === 'cols', 'By project: columns', 'One column per project', () => setBoardView('cols')),
+    pinned ? h('div', { class: 'menu-empty', text: 'Orchestrator columns take the board while a session is pinned.' }) : null,
+    v === 'free' && !pinned ? h('div', { class: 'menu-title', text: 'Tidy' }) : null,
+    v === 'free' && !pinned ? item('Fill gaps', 'Grow sessions into the empty space beside them', 'arrow-both', fillGaps) : null,
+    v === 'free' && !pinned ? item('Auto arrange', 'Lay every open session out again in even rows', 'layout', autoArrange) : null,
+  ].filter(Boolean));
+}
+
+/** Cells in a line ('x' across, 'y' down), each sized by its own weight (`weight`), with splitters between them. */
+function chain(cells, axis, used, weight = c => (axis === 'x' ? c.flexW : c.flexH)) {
   const out = [];
-  const grow = asGrows(cells.map(c => (axis === 'x' ? c.flexW : c.flexH)));
+  const grow = asGrows(cells.map(weight));
   cells.forEach((c, i) => {
     c.el.style.flexGrow = grow[i];
     if (i) out.push(splitter(`${axis}-${c.hqId}`, axis, used));
@@ -258,11 +494,6 @@ function orchColumns(cells, used) {
 function asGrows(weights) {
   const sum = weights.reduce((a, w) => a + w, 0);
   return sum > 0 ? weights.map(w => w * weights.length / sum) : weights.map(() => 1);
-}
-
-function rowWeights(key, count) {
-  const saved = boardSizes.rows[key];
-  return Array.isArray(saved) && saved.length === count ? saved : Array(count).fill(1);
 }
 
 // ---------- motion ----------
@@ -377,7 +608,10 @@ function liftCell(cell, start) {
   cellDrag = {
     cell, x: start.x, y: start.y, skip: null, slot: r,
     fx: (start.x - r.left) / r.width, fy: (start.y - r.top) / r.height, // where the header was grabbed, as a share of the cell
-    order: app.cells.slice(), spots: new Map(app.cells.map(c => [c, c.spot])), orchs: new Map(app.cells.map(c => [c, c.orch])),
+    order: app.cells.slice(), orchs: new Map(app.cells.map(c => [c, c.orch])),
+    rects: new Map(app.cells.map(c => [c, c.rect && { ...c.rect }])),
+    // In the free layout a cell swaps with the one it is dropped on, or moves into empty space (`to`).
+    free: !cell.collapsed && grid.classList.contains('free'), to: null,
   };
   if (menuState.anchor) closeMenu();
   focusCell(cell, false);
@@ -390,13 +624,29 @@ function liftCell(cell, start) {
   return true;
 }
 
-/** The cell follows the pointer; over another cell it takes that cell's place and the rest make room. */
+/**
+ * The cell follows the pointer; over another cell it takes that cell's place and the rest make
+ * room. In the free layout the two swap rectangles; in By project a cell stays in its own lane.
+ */
 function dragCellTo(x, y) {
   const d = cellDrag;
   d.x = x;
   d.y = y;
   if (!app.cells.includes(d.cell)) { dropCell(false); return; } // closed while held (an agent can close sessions)
-  const target = app.cells.find(c => c !== d.cell && c.collapsed === d.cell.collapsed && inside(c.el.getBoundingClientRect(), x, y));
+  const lanes = !d.cell.collapsed && grid.classList.contains('lanes');
+  const target = app.cells.find(c => c !== d.cell && c.collapsed === d.cell.collapsed && (!lanes || laneKey(c) === laneKey(d.cell))
+    && (!d.free || (c.rect && !c.orch)) && inside(c.el.getBoundingClientRect(), x, y));
+  if (d.free) {
+    if (d.skip && !(target && d.skip.has(target))) d.skip = null;
+    if (target && !d.skip && d.cell.rect) {
+      [d.cell.rect, target.rect] = [target.rect, d.cell.rect];
+      d.skip = new Set([target]);
+      layout();
+    } else {
+      placeDragged();
+    }
+    return;
+  }
   // Cells that just moved slide under the pointer as they make room: they must not swap straight
   // back. They count again once the pointer is over something else.
   if (d.skip && !(target && d.skip.has(target))) d.skip = null;
@@ -414,25 +664,18 @@ function dragCellTo(x, y) {
 const inside = (r, x, y) => x >= r.left && x < r.right && y >= r.top && y < r.bottom;
 
 /**
- * Puts `cell` where `target` is. Across the spotlight's edge the two trade places, so the pane
- * keeps its size. A grouped cell brings its group along when it leaves it, and the groups stay whole.
+ * Puts `cell` where `target` is. Into or out of the orchestrator columns the two trade places. A
+ * grouped cell brings its group along when it leaves it, and the groups stay whole.
  */
 function moveCell(cell, target) {
   const cells = app.cells;
   const from = cells.indexOf(cell), to = cells.indexOf(target);
   if (cell.orch !== target.orch) {
-    // Into or out of the orchestrator columns: the two trade places, as across the spotlight's edge.
     [cell.orch, target.orch] = [target.orch, cell.orch];
     cells[from] = target;
     cells[to] = cell;
     cell.applyOrch();
     target.applyOrch();
-  } else if (cell.spot !== target.spot && !grid.classList.contains('columns')) {
-    [cell.spot, target.spot] = [target.spot, cell.spot];
-    cells[from] = target;
-    cells[to] = cell;
-    cell.applySpot();
-    target.applySpot();
   } else {
     // Out of its group, a cell takes the whole group along in its order; onto another group, it
     // goes past that whole group rather than into it.
@@ -445,14 +688,40 @@ function moveCell(cell, target) {
   keepGroupsTogether(cell);
 }
 
-/** Keeps the dragged cell under the pointer, measured against its slot in the layout. */
+/**
+ * Keeps the dragged cell under the pointer, measured against its slot in the layout. In the free
+ * layout, over empty space, the outline shows where it would land (`to`), snapped to the grid.
+ */
 function placeDragged() {
   const d = cellDrag;
   const el = d.cell.el;
   el.style.transform = '';
   d.slot = el.getBoundingClientRect();
   el.style.transform = `translate(${d.x - d.slot.left - d.fx * d.slot.width}px, ${d.y - d.slot.top - d.fy * d.slot.height}px)`;
-  placeSlot(d.slot, true);
+  d.to = d.free ? freeSpot(d) : null;
+  placeSlot(d.to ? tileToPx(d.to) : d.slot, true);
+}
+
+/**
+ * Where the dragged cell would land in empty space: at its own size where it is now, snapped to
+ * the grid, if that is clear; else the empty space under the pointer, if it is big enough.
+ */
+function freeSpot(d) {
+  const r = d.cell.rect;
+  if (!r || inside(d.slot, d.x, d.y)) return null;
+  const others = tileMap(app.cells.filter(c => c !== d.cell && !c.collapsed && c.rect));
+  const g = grid.getBoundingClientRect(), u = tileUnit();
+  const at = {
+    x: tileClamp(Math.round((d.x - d.fx * d.slot.width - g.left - FREE_GAP) / u.w), 0, TILE_COLS - r.w),
+    y: tileClamp(Math.round((d.y - d.fy * d.slot.height - g.top - FREE_GAP) / u.h), 0, TILE_ROWS - r.h),
+    w: r.w, h: r.h,
+  };
+  if (!tileSame(at, r) && tileFits(others, at)) return at;
+  const px = Math.floor((d.x - g.left - FREE_GAP / 2) / u.w), py = Math.floor((d.y - g.top - FREE_GAP / 2) / u.h);
+  // The empty spaces with this cell gone, so its own place does not count as a space to move into.
+  const mine = tileMap([d.cell])[d.cell.hqId];
+  const gap = tileGaps({ ...others, [d.cell.hqId]: mine }).find(t => px >= t.x && px < t.x + t.w && py >= t.y && py < t.y + t.h);
+  return gap && gap.w >= TILE_MINW && gap.h >= TILE_MINH ? gap : null;
 }
 
 function placeSlot(r, smooth) {
@@ -471,13 +740,15 @@ function dropCell(cancel) {
     // Back to the order it started from, leaving out cells closed meanwhile and keeping any added.
     const kept = d.order.filter(c => app.cells.includes(c));
     app.cells.splice(0, app.cells.length, ...kept, ...app.cells.filter(c => !d.order.includes(c)));
-    for (const c of kept) if (c.spot !== d.spots.get(c)) { c.spot = d.spots.get(c); c.applySpot(); }
     for (const c of kept) if (c.orch !== d.orchs.get(c)) { c.orch = d.orchs.get(c); c.applyOrch(); }
+    for (const c of kept) if (d.rects.has(c)) c.rect = d.rects.get(c);
+  } else if (d.to && app.cells.includes(d.cell)) {
+    d.cell.rect = d.to;
   }
   cellDrag = null;
   el.style.transform = '';
   document.body.classList.remove('cell-dragging');
-  if (cancel) layout();
+  if (cancel || d.to) layout();
   const slot = dropSlot;
   dropSlot = null;
   if (slot) { slot.classList.remove('on'); setTimeout(() => slot.remove(), LAYOUT_MS); }
@@ -488,7 +759,8 @@ function dropCell(cancel) {
   if (reducedMotion.matches || !r.width) land();
   else play(el, [{ transformOrigin: '0 0', transform: `translate(${from.left - r.left}px, ${from.top - r.top}px) scale(${from.width / r.width}, ${from.height / r.height})` },
     { transformOrigin: '0 0', transform: 'none' }], land);
-  if (!cancel && d.order.some((c, i) => app.cells[i] !== c)) {
+  const moved = d.order.some((c, i) => app.cells[i] !== c) || app.cells.some(c => d.rects.has(c) && !tileSame(c.rect, d.rects.get(c)) && (c.rect || d.rects.get(c)));
+  if (!cancel && moved) {
     renderSidebar();
     saveState();
   }
@@ -566,39 +838,42 @@ function resizeFrom(e, el, axis) {
  * and saved values would change the others' sizes.
  */
 function keepWeights(box, axis) {
-  if (box === grid && (grid.classList.contains('spotlight') || grid.classList.contains('columns'))) {
+  if (box === grid && grid.classList.contains('columns')) {
     const strip = Number(spotStrip.style.flexGrow) || DEFAULT_STRIP, main = Number(spotMain.style.flexGrow) || 1 - DEFAULT_STRIP;
     boardSizes.strip = strip / (strip + main);
     return;
   }
-  const rows = [];
+  const lanes = [];
   for (const kid of box.children) {
     const g = Number(kid.style.flexGrow) || 1;
     const cell = app.cells.find(c => c.el === kid || c.colEl === kid);
     if (cell) {
-      if (axis === 'x') cell.flexW = g;
+      if (box.classList.contains('lane-cells')) cell.laneW = g;
+      else if (axis === 'x') cell.flexW = g;
       else cell.flexH = g;
-    } else if (kid.classList.contains('row')) {
-      rows.push(kid);
+    } else if (kid.classList.contains('lane')) {
+      lanes.push(kid);
     }
   }
-  if (rows.length) boardSizes.rows[rows[0].dataset.key] = rows.map(r => Number(r.style.flexGrow) || 1);
+  // Lanes keep their weights by project; a folded one's weight stays as it was.
+  for (const lane of lanes) if (!lane.classList.contains('folded')) boardSizes.lanes[lane.dataset.lane] = Number(lane.style.flexGrow) || 1;
 }
 
 /** Double-clicking a splitter gives everything beside it an equal share again. */
 function evenOut(el) {
   const box = el.parentElement;
   if (!box) return;
-  if (box === grid && (grid.classList.contains('spotlight') || grid.classList.contains('columns'))) {
+  if (box === grid && grid.classList.contains('columns')) {
     boardSizes.strip = DEFAULT_STRIP;
   } else {
     for (const kid of box.children) {
       const cell = app.cells.find(c => c.el === kid || c.colEl === kid);
       if (cell) {
-        if (el.classList.contains('split-x')) cell.flexW = 1;
+        if (box.classList.contains('lane-cells')) cell.laneW = 1;
+        else if (el.classList.contains('split-x')) cell.flexW = 1;
         else cell.flexH = 1;
-      } else if (kid.classList.contains('row')) {
-        delete boardSizes.rows[kid.dataset.key];
+      } else if (kid.classList.contains('lane')) {
+        delete boardSizes.lanes[kid.dataset.lane];
       }
     }
   }
@@ -609,26 +884,13 @@ function evenOut(el) {
 const sanitizeWeight = w => (Number.isFinite(w) && w >= 0.05 && w <= 20 ? w : 1);
 
 function sanitizeBoardSizes(v) {
-  const rows = {};
-  const saved = v && typeof v.rows === 'object' && v.rows ? v.rows : {};
-  for (const [key, weights] of Object.entries(saved)) {
-    if (/^[gs]\d{1,2}$/.test(key) && Array.isArray(weights) && weights.length === Number(key.slice(1))) rows[key] = weights.map(sanitizeWeight);
-  }
+  const view = v && ['free', 'rows', 'cols'].includes(v.view) ? v.view : 'free';
   const strip = v && Number.isFinite(v.strip) && v.strip >= 0.1 && v.strip <= 0.6 ? v.strip : DEFAULT_STRIP;
-  return { rows, strip };
-}
-
-// ---------- the spotlight ----------
-
-/** Puts a session in the spotlight's main pane, or back among the rest. */
-function toggleSpot(cell) {
-  if (cell.collapsed) cell.setCollapsed(false);
-  cell.spot = !cell.spot;
-  cell.applySpot();
-  if (app.maximized && app.maximized !== cell) app.maximized = null;
-  layout();
-  focusCell(cell, true);
-  saveState();
+  const lanes = {};
+  const saved = v && typeof v.lanes === 'object' && v.lanes && !Array.isArray(v.lanes) ? v.lanes : {};
+  for (const [key, w] of Object.entries(saved).slice(0, 200)) if (key.length <= 1024) lanes[key] = sanitizeWeight(w);
+  const folded = v && Array.isArray(v.folded) ? [...new Set(v.folded.filter(k => typeof k === 'string' && k.length <= 1024))].slice(0, 200) : [];
+  return { view, strip, lanes, folded };
 }
 
 // ---------- orchestrator columns ----------
