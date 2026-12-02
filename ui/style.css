@@ -92,11 +92,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 #grid.all-collapsed::before { content: "Every session is collapsed. Click one below to open it."; margin: auto; color: var(--fg-faint); }
 /* Sizes are flex-grow weights set by layout.js; a basis of 0 makes them exact shares. */
 .row { display: flex; flex: 1 1 0; min-height: 0; }
-/* The spotlight: the main pane, then a strip of the other sessions down the right. */
-#grid.spotlight { flex-direction: row; }
 .spot-main { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; }
 .spot-strip { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; }
-#grid.maximized > :not(.has-max), #grid.maximized .row:not(.has-max), #grid.maximized .cell:not(.max), #grid.maximized .split { display: none; }
+#grid.maximized > :not(.has-max):not(.max), #grid.maximized .cell:not(.max), #grid.maximized .split { display: none; }
 #grid.maximized .orch-col:not(.has-max) { display: none; }
 /* Alone on the board, the maximized cell and the boxes around it take all of it, whatever their weights. */
 #grid.maximized .has-max, #grid.maximized .cell.max { flex-grow: 1 !important; }
@@ -129,6 +127,73 @@ body.cell-dragging, body.cell-dragging * { cursor: grabbing !important; user-sel
 .drop-slot.on { opacity: 1; }
 .drop-slot.smooth { transition: opacity 0.18s ease, transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1), width 0.24s cubic-bezier(0.2, 0.8, 0.2, 1), height 0.24s cubic-bezier(0.2, 0.8, 0.2, 1); }
 @media (prefers-reduced-motion: reduce) { .drop-slot, .drop-slot.smooth, .split::after { transition: none; } }
+
+/* The free layout (layout.js): each cell sits on its rectangle of a 24 x 24 grid, set as fractions
+   (--tx, --ty, --tw, --th) by setTileVars. 6px gaps between cells and round the board. */
+#grid.free { display: block; padding: 0; }
+#grid.free.all-collapsed { display: flex; }
+#grid.free > .cell, .free-gap, .rz-frame {
+  position: absolute;
+  left: calc((100% - 6px) * var(--tx, 0) + 6px); top: calc((100% - 6px) * var(--ty, 0) + 6px);
+  width: calc((100% - 6px) * var(--tw, 1) - 6px); height: calc((100% - 6px) * var(--th, 1) - 6px);
+}
+#grid.free.maximized > .cell.max { left: 6px; top: 6px; width: calc(100% - 12px); height: calc(100% - 12px); }
+.free-under, .free-over { position: absolute; inset: 0; pointer-events: none; }
+.free-over { z-index: 4; }
+body.cell-dragging .free-over { display: none; }
+/* An empty space: where a cell can be dragged, or grown into with Fill gaps. */
+.free-gap {
+  display: flex; align-items: center; justify-content: center; padding: 8px; box-sizing: border-box;
+  border: 1px dashed var(--border); border-radius: 6px; color: var(--fg-faint); font-size: 11px; text-align: center; overflow: hidden;
+}
+/* Resize handles over the gap round each cell: edges and corners, a grid unit at a time. */
+.rz-frame { pointer-events: none; }
+.rz { position: absolute; pointer-events: auto; touch-action: none; }
+.rz-t, .rz-b { left: 10px; right: 10px; height: 8px; cursor: row-resize; }
+.rz-l, .rz-r { top: 10px; bottom: 10px; width: 8px; cursor: col-resize; }
+.rz-t { top: -6px; } .rz-b { bottom: -6px; } .rz-l { left: -6px; } .rz-r { right: -6px; }
+.rz-tl, .rz-tr, .rz-bl, .rz-br { width: 14px; height: 14px; }
+.rz-tl { left: -7px; top: -7px; cursor: nwse-resize; } .rz-br { right: -7px; bottom: -7px; cursor: nwse-resize; }
+.rz-tr { right: -7px; top: -7px; cursor: nesw-resize; } .rz-bl { left: -7px; bottom: -7px; cursor: nesw-resize; }
+.rz::after {
+  content: ""; position: absolute; border-radius: 1px; background: var(--accent); pointer-events: none;
+  opacity: 0; transition: opacity 0.15s ease;
+}
+.rz-t::after, .rz-b::after { left: 0; right: 0; top: 3px; height: 2px; }
+.rz-l::after, .rz-r::after { top: 0; bottom: 0; left: 3px; width: 2px; }
+.rz-tl::after, .rz-tr::after, .rz-bl::after, .rz-br::after { inset: 4px; border-radius: 50%; }
+.rz:hover::after { opacity: 0.55; transition-delay: 0.12s; }
+.rz.active::after { opacity: 1; transition-delay: 0s; }
+body.resizing-nwse, body.resizing-nwse * { cursor: nwse-resize !important; user-select: none !important; }
+body.resizing-nesw, body.resizing-nesw * { cursor: nesw-resize !important; user-select: none !important; }
+@media (prefers-reduced-motion: reduce) { .rz::after { transition: none; } }
+
+/* By project (layout.js): one lane per project, a rail with its name, then its cells side by side.
+   Rows stack down the board; columns ('lanes-cols') sit side by side, the rail on top. */
+#grid.lanes-cols { flex-direction: row; }
+.lane { display: flex; flex: 1 1 0; min-width: 0; min-height: 0; gap: 4px; }
+#grid.lanes-cols .lane { flex-direction: column; }
+.lane-cells { display: flex; flex: 1 1 0; min-width: 0; min-height: 0; }
+#grid.lanes-cols .lane-cells { flex-direction: column; }
+.lane-rail {
+  flex: none; display: flex; align-items: center; gap: 6px; width: 22px; padding: 4px 0;
+  flex-direction: column; border-radius: 4px; color: var(--fg-muted); font-size: 11px;
+  background: color-mix(in srgb, var(--proj, transparent) 14%, var(--bg-alt));
+  box-shadow: inset 3px 0 0 var(--proj, transparent);
+}
+.lane-name { writing-mode: vertical-rl; transform: rotate(180deg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 0; color: var(--fg-strong); font-weight: 600; }
+.lane-count { flex: none; font-variant-numeric: tabular-nums; color: var(--fg-faint); }
+.lane-fold { flex: none; width: 18px; height: 18px; margin-left: 3px; } /* clear of the rail's colour stripe */
+#grid.lanes-cols .lane-rail { flex-direction: row; width: auto; height: 22px; padding: 0 8px; box-shadow: inset 0 3px 0 var(--proj, transparent); }
+#grid.lanes-cols .lane-name { writing-mode: horizontal-tb; transform: none; min-width: 0; }
+/* A folded row keeps only its sessions' headers. */
+#grid.lanes .lane.folded:not(.has-max) { flex: 0 0 32px !important; }
+#grid.lanes .lane.folded:not(.has-max) .lane-rail { padding: 0; justify-content: center; }
+#grid.lanes .lane.folded:not(.has-max) .lane-name { display: none; }
+/* Only the arrow fits in a folded row's rail; the count stays in its tooltip. */
+#grid.lanes .lane.folded:not(.has-max) .lane-count { display: none; }
+.split.off { pointer-events: none; }
+.split.off::after { display: none; }
 
 /* An id, not .empty: the usage pill also uses an "empty" class, and this rule turned it into a
    full-window overlay. z-index lifts it above the (empty) grid so its button takes clicks. */
@@ -223,8 +288,6 @@ body.cell-dragging, body.cell-dragging * { cursor: grabbing !important; user-sel
 .cell-kids.attention { color: var(--waiting); animation: pulse 0.8s ease-in-out infinite; }
 .cell.collapsed .cell-parent { max-width: 22%; }
 /* Settings > Sessions agents start > Small: started sessions read smaller, like a side panel. */
-body.small-children .cell.spawned:not(.collapsed) .messages { font-size: 0.9em; }
-body.small-children .cell.spawned .cell-head { font-size: 0.92em; }
 .session.child { margin-left: 14px; width: calc(100% - 14px); }
 .session.child .session-name::before { content: "\21B3  "; color: var(--fg-faint); }
 .cell-title:hover { background: rgba(90, 93, 94, 0.31); }
@@ -275,7 +338,6 @@ body:not(.fade-buttons):not(.hover-buttons) .cell.wm-on .cell-head:hover > .icon
 .act-detail .bar { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
 .act-detail[data-level="2"] .b3, .act-detail[data-level="3"] .b2, .act-detail[data-level="3"] .b3 { opacity: 0.25; }
 .act-detail.on, .act-progress.on, .act-waiting.on { color: var(--link); }
-.act-spot.on { color: var(--waiting); }
 .act-group.on { color: var(--group); }
 /* One ring around a whole group, in its colour (its first session's project colour), drawn in the
    gaps outside the cells by layout.js (placeRings), so there is no line between cells of a group. */
@@ -385,7 +447,7 @@ body:not(.fade-buttons):not(.hover-buttons) .cell.wm-on .cell-head:hover > .icon
 #dock .cell { flex: 0 1 300px; min-width: 190px; }
 .cell.collapsed .stage, .cell.collapsed .prompts, .cell.collapsed .prompts-bar, .cell.collapsed .composer, .cell.collapsed .cell-path,
 .cell.collapsed .act-detail, .cell.collapsed .act-handoff, .cell.collapsed .act-progress, .cell.collapsed .act-waiting, .cell.collapsed .waiting-view, .cell.collapsed .act-code, .cell.collapsed .act-reveal,
-.cell.collapsed .act-spot, .cell.collapsed .act-orch, .cell.collapsed .act-max { display: none; }
+.cell.collapsed .act-orch, .cell.collapsed .act-max { display: none; }
 .cell.collapsed .cell-head { border-bottom: 0; cursor: pointer; }
 .cell:not(.collapsed) .cell-project { cursor: pointer; }
 .cell.collapsed .cell-title { flex: 1 1 0; cursor: pointer; }

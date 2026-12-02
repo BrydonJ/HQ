@@ -246,10 +246,27 @@ Everything HQ does, in detail. New to HQ? Start with the [README](../README.md).
     when the turn ends.
   - **Offer waiting mode** in Settings > General turns the offer off. Three **No**s in a row
     turn it off by themselves.
+- **Layout:** the layout button in the top bar picks how the open sessions sit on the board.
+  - **Free** (the default): each session has its own place on a snap grid. Drag a header onto
+    the middle of another session to swap the two. Drop it near one side of a session to split
+    that session and take that side, or next to an edge of the board to take a full-height (or
+    full-width) half of it while the rest shrink to make room. Drop it into empty space to move it
+    there. An outline shows where it lands. Drag a session's edges or corners to resize it; a session that shares that
+    edge moves with it, so the line between them stays shut. A new session takes the largest
+    empty space, or half of the session that started it, a session of its own project or the
+    biggest one. A session you collapse or close hands its space to a neighbour that shares a
+    whole edge with it, its starter first; otherwise the space stays empty and is marked.
+    **Fill gaps** grows sessions into empty space beside them, and **Auto arrange** lays every
+    open session out again in even rows. Places are kept across restarts.
+  - **By project: rows** or **By project: columns**: one row (or column) per project, its
+    sessions side by side. A started session sits with its starter's project. Drag the gaps to
+    resize, double-click one to even out; drag a header to move a session within its own row.
+    The arrow on a row's label folds it down to its sessions' headers.
+  - Pinned orchestrator columns take the board while any is open, whichever layout is picked.
 - **Orchestrator columns:** the pin button in the cell header pins a session as an
   orchestrator. Each pinned session gets a full-height column, side by side, and the other
   sessions stack in a strip on the right (drag the gaps to resize). Pinned columns take the
-  place of the spotlight while any is open. Above each column, a bar shows how many of the
+  place of the layout while any is open. Above each column, a bar shows how many of the
   sessions it started are done, and turns amber while one of them waits on you; the × there
   unpins it. Pinning is your choice and is kept across restarts: starting sessions never pins
   one.
@@ -461,8 +478,8 @@ the board: start a Codex session for one part of a job, wait for it, read its an
 - **Started sessions:** a session an agent started joins its starter's group and wears the
   starter's project colour and name, even in a worktree. Its header links back to the starter
   ("↳ name"); the starter's header counts what it started, pulses while one waits on you, and
-  lists them. **Sessions agents start** in Settings opens them docked (the default), full size
-  or small (half width, smaller text).
+  lists them. **Sessions agents start** in Settings opens them docked (the default) or full
+  size; opened from the tray, a session takes a full-size place in the grid.
   - **The tray:** docked sessions sit in a tray inside their starter, above its composer (or as
     a card in its waiting view), one row each with its state. A question or permission one asks
     opens in its row, to answer there without opening it; meanwhile the starter's border turns
