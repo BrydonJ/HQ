@@ -225,3 +225,50 @@ function tileGaps(rects) {
   }
   return out;
 }
+
+/** Whether every rectangle is on the grid, at least the minimum size, and clear of the others. */
+function tileValid(rects) {
+  const keys = Object.keys(rects);
+  return keys.every((k, i) => tileInBounds(rects[k]) && rects[k].w >= TILE_MINW && rects[k].h >= TILE_MINH
+    && keys.slice(i + 1).every(o => !tileOverlap(rects[k], rects[o])));
+}
+
+/**
+ * Docks `id` against a side ('l', 'r', 't' or 'b'): of cell `target`, which it splits, the dragged
+ * cell taking that half; or, with `target` null, of the whole board, where it takes a full-height
+ * (or full-width) half and the other cells are scaled into the rest. The space `id` leaves goes to
+ * a neighbour first (tileAbsorb), then to the cells beside it (tileFill). Returns new rectangles,
+ * or null when the dock would push a cell below the minimum size; `rects` is unchanged.
+ */
+function tileDock(rects, id, target, side) {
+  if (!rects[id] || id === target || (target && !rects[target]) || !['l', 'r', 't', 'b'].includes(side)) return null;
+  const r = tileCopy(rects);
+  const gone = r[id];
+  delete r[id];
+  tileAbsorb(r, gone, target);
+  tileFill(r);
+  const hz = side === 'l' || side === 'r';
+  const lo = hz ? 'x' : 'y', sz = hz ? 'w' : 'h';
+  if (target) {
+    const t = r[target];
+    const half = Math.floor(t[sz] / 2);
+    const mine = { ...t, [sz]: half };
+    if (side === 'l' || side === 't') t[lo] += half;
+    else mine[lo] = t[lo] + t[sz] - half;
+    t[sz] -= half;
+    r[id] = mine;
+  } else {
+    const MX = hz ? TILE_COLS : TILE_ROWS;
+    const half = Math.floor(MX / 2);
+    // Scale every other cell into the other half with one map, so shared edges stay shared.
+    const start = side === 'l' || side === 't' ? half : 0;
+    const map = v => start + Math.round((v * (MX - half)) / MX);
+    for (const k of Object.keys(r)) {
+      const a = map(r[k][lo]), b = map(r[k][lo] + r[k][sz]);
+      r[k][lo] = a;
+      r[k][sz] = b - a;
+    }
+    r[id] = hz ? { x: start ? 0 : MX - half, y: 0, w: half, h: TILE_ROWS } : { x: 0, y: start ? 0 : MX - half, w: TILE_COLS, h: half };
+  }
+  return tileValid(r) ? r : null;
+}

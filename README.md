@@ -174,8 +174,9 @@ first prompt and latest reply. Type to search, and click a session to jump to it
   together. When the starter is collapsed or closed, they go back to the dock. A collapsed
   session that another open session started sits in that session's tray instead of the dock.
 - **Layout:** the layout button in the top bar picks **Free** (the default: drag headers to
-  move or swap sessions, drag edges and corners to resize them) or **By project** (one row or
-  column per project, and a row folds down to its headers). See docs/REFERENCE.md.
+  swap sessions, or drop one by a side of a session or the board to split it there; drag
+  edges and corners to resize them) or **By project** (one row or column per project, and a
+  row folds down to its headers). See docs/REFERENCE.md.
 - **Orchestrator columns:** the pin button in the tile header pins a session as an
   orchestrator. Each pinned session gets a full-height column, side by side, and the other
   sessions stack in a strip on the right (drag the gaps to resize). Pinned columns take the

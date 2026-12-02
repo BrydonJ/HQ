@@ -6,8 +6,9 @@
 //
 // Three views (boardSizes.view, picked from the layout button in the top bar):
 // - Free ('free', the default): each open cell has a rectangle on a snap grid (tiles.js), kept on
-//   the cell as `rect`. Drag a header onto another cell to swap the two, or into empty space to
-//   move it there; drag a cell's edges or corners to resize it (cells sharing that edge follow).
+//   the cell as `rect`. Drag a header onto the middle of another cell to swap the two, onto a
+//   cell's outer band to split it and take that side, onto the board's edge to take a full-height
+//   (or full-width) half, or into empty space to move it there; drag a cell's edges or corners to resize it (cells sharing that edge follow).
 //   A new cell takes empty space or half of its starter; a cell that leaves gives its space to a
 //   neighbour. Fill gaps and Auto arrange tidy the board.
 // - By project, in rows ('rows') or columns ('cols'): one lane per project (a started session wears
@@ -611,7 +612,7 @@ function liftCell(cell, start) {
     order: app.cells.slice(), orchs: new Map(app.cells.map(c => [c, c.orch])),
     rects: new Map(app.cells.map(c => [c, c.rect && { ...c.rect }])),
     // In the free layout a cell swaps with the one it is dropped on, or moves into empty space (`to`).
-    free: !cell.collapsed && grid.classList.contains('free'), to: null,
+    free: !cell.collapsed && grid.classList.contains('free'), to: null, dockAt: null, dock: null,
   };
   if (menuState.anchor) closeMenu();
   focusCell(cell, false);
@@ -637,14 +638,13 @@ function dragCellTo(x, y) {
   const target = app.cells.find(c => c !== d.cell && c.collapsed === d.cell.collapsed && (!lanes || laneKey(c) === laneKey(d.cell))
     && (!d.free || (c.rect && !c.orch)) && inside(c.el.getBoundingClientRect(), x, y));
   if (d.free) {
-    if (d.skip && !(target && d.skip.has(target))) d.skip = null;
-    if (target && !d.skip && d.cell.rect) {
-      [d.cell.rect, target.rect] = [target.rect, d.cell.rect];
-      d.skip = new Set([target]);
-      layout();
-    } else {
-      placeDragged();
-    }
+    // Nothing moves until the drop: the outline shows what will happen. Near a board edge the cell
+    // docks against the whole board; on a cell's outer band it splits that cell and takes that
+    // side; in a cell's middle the two swap.
+    const edge = boardEdge(x, y);
+    const side = !edge && target ? dockSide(target.el.getBoundingClientRect(), x, y) : null;
+    d.dockAt = edge ? { target: null, side: edge } : target ? { target: target.hqId, side: side || 'swap' } : null;
+    placeDragged();
     return;
   }
   // Cells that just moved slide under the pointer as they make room: they must not swap straight
@@ -662,6 +662,24 @@ function dragCellTo(x, y) {
 }
 
 const inside = (r, x, y) => x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+
+const DOCK_BAND = 0.3;    // the outer share of a cell that docks onto that side of it rather than swapping
+const BOARD_BAND = 28;    // pixels from the board's edge that dock onto the whole board
+
+/** The side of cell rectangle `r` the point is on, when it is in that side's outer band; else null. */
+function dockSide(r, x, y) {
+  const fx = (x - r.left) / r.width, fy = (y - r.top) / r.height;
+  const near = [['l', fx], ['r', 1 - fx], ['t', fy], ['b', 1 - fy]].sort((a, b) => a[1] - b[1])[0];
+  return near[1] < DOCK_BAND ? near[0] : null;
+}
+
+/** The board edge the point is next to, or null. */
+function boardEdge(x, y) {
+  const g = grid.getBoundingClientRect();
+  if (!inside(g, x, y)) return null;
+  const near = [['l', x - g.left], ['r', g.right - x], ['t', y - g.top], ['b', g.bottom - y]].sort((a, b) => a[1] - b[1])[0];
+  return near[1] < BOARD_BAND ? near[0] : null;
+}
 
 /**
  * Puts `cell` where `target` is. Into or out of the orchestrator columns the two trade places. A
@@ -698,8 +716,18 @@ function placeDragged() {
   el.style.transform = '';
   d.slot = el.getBoundingClientRect();
   el.style.transform = `translate(${d.x - d.slot.left - d.fx * d.slot.width}px, ${d.y - d.slot.top - d.fy * d.slot.height}px)`;
-  d.to = d.free ? freeSpot(d) : null;
-  placeSlot(d.to ? tileToPx(d.to) : d.slot, true);
+  d.dock = null;
+  if (d.free && d.dockAt && d.cell.rect) {
+    const rects = tileMap(app.cells.filter(c => !c.collapsed && c.rect && !c.orch));
+    const { target, side } = d.dockAt;
+    if (side !== 'swap') d.dock = tileDock(rects, d.cell.hqId, target, side);
+    else if (rects[target]) {
+      [rects[d.cell.hqId], rects[target]] = [rects[target], rects[d.cell.hqId]];
+      d.dock = rects;
+    }
+  }
+  d.to = d.free && !d.dock ? freeSpot(d) : null;
+  placeSlot(d.dock ? tileToPx(d.dock[d.cell.hqId]) : d.to ? tileToPx(d.to) : d.slot, true);
 }
 
 /**
@@ -742,13 +770,15 @@ function dropCell(cancel) {
     app.cells.splice(0, app.cells.length, ...kept, ...app.cells.filter(c => !d.order.includes(c)));
     for (const c of kept) if (c.orch !== d.orchs.get(c)) { c.orch = d.orchs.get(c); c.applyOrch(); }
     for (const c of kept) if (d.rects.has(c)) c.rect = d.rects.get(c);
+  } else if (d.dock && app.cells.includes(d.cell)) {
+    for (const c of app.cells) if (d.dock[c.hqId]) c.rect = d.dock[c.hqId];
   } else if (d.to && app.cells.includes(d.cell)) {
     d.cell.rect = d.to;
   }
   cellDrag = null;
   el.style.transform = '';
   document.body.classList.remove('cell-dragging');
-  if (cancel || d.to) layout();
+  if (cancel || d.to || d.dock) layout();
   const slot = dropSlot;
   dropSlot = null;
   if (slot) { slot.classList.remove('on'); setTimeout(() => slot.remove(), LAYOUT_MS); }

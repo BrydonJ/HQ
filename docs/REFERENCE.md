@@ -248,8 +248,10 @@ Everything HQ does, in detail. New to HQ? Start with the [README](../README.md).
     turn it off by themselves.
 - **Layout:** the layout button in the top bar picks how the open sessions sit on the board.
   - **Free** (the default): each session has its own place on a snap grid. Drag a header onto
-    another session to swap the two, or into empty space to move it there (an outline shows
-    where it lands). Drag a session's edges or corners to resize it; a session that shares that
+    the middle of another session to swap the two. Drop it near one side of a session to split
+    that session and take that side, or next to an edge of the board to take a full-height (or
+    full-width) half of it while the rest shrink to make room. Drop it into empty space to move it
+    there. An outline shows where it lands. Drag a session's edges or corners to resize it; a session that shares that
     edge moves with it, so the line between them stays shut. A new session takes the largest
     empty space, or half of the session that started it, a session of its own project or the
     biggest one. A session you collapse or close hands its space to a neighbour that shares a

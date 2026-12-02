@@ -183,13 +183,15 @@ body.resizing-nesw, body.resizing-nesw * { cursor: nesw-resize !important; user-
 }
 .lane-name { writing-mode: vertical-rl; transform: rotate(180deg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 0; color: var(--fg-strong); font-weight: 600; }
 .lane-count { flex: none; font-variant-numeric: tabular-nums; color: var(--fg-faint); }
-.lane-fold { flex: none; width: 18px; height: 18px; }
+.lane-fold { flex: none; width: 18px; height: 18px; margin-left: 3px; } /* clear of the rail's colour stripe */
 #grid.lanes-cols .lane-rail { flex-direction: row; width: auto; height: 22px; padding: 0 8px; box-shadow: inset 0 3px 0 var(--proj, transparent); }
 #grid.lanes-cols .lane-name { writing-mode: horizontal-tb; transform: none; min-width: 0; }
 /* A folded row keeps only its sessions' headers. */
 #grid.lanes .lane.folded:not(.has-max) { flex: 0 0 32px !important; }
 #grid.lanes .lane.folded:not(.has-max) .lane-rail { padding: 0; justify-content: center; }
 #grid.lanes .lane.folded:not(.has-max) .lane-name { display: none; }
+/* Only the arrow fits in a folded row's rail; the count stays in its tooltip. */
+#grid.lanes .lane.folded:not(.has-max) .lane-count { display: none; }
 .split.off { pointer-events: none; }
 .split.off::after { display: none; }
 

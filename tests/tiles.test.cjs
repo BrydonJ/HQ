@@ -6,7 +6,7 @@ const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, '../ui/tiles.js'), 'utf8');
 
 const t = vm.createContext({});
-vm.runInContext(`${source}\nthis.api = { TILE_COLS, TILE_ROWS, TILE_MINW, TILE_MINH, sanitizeTile, tileFits, tileFindFree, tilePlace, tileAbsorb, tileFill, tileRows, tileMoveEdge, tileGaps, tileOverlap };`, t);
+vm.runInContext(`${source}\nthis.api = { TILE_COLS, TILE_ROWS, TILE_MINW, TILE_MINH, sanitizeTile, tileFits, tileFindFree, tilePlace, tileAbsorb, tileFill, tileRows, tileMoveEdge, tileGaps, tileOverlap, tileDock, tileValid };`, t);
 const T = t.api;
 const plain = v => JSON.parse(JSON.stringify(v));
 const BIG = { w: 80, h: 40 };   // a unit on a 1920 x 960 board
@@ -145,5 +145,64 @@ test('random edge drags never overlap and never break the minimum size', () => {
       assert.ok(r.w >= T.TILE_MINW && r.h >= T.TILE_MINH, `${JSON.stringify(r)} is under the minimum`);
       assert.ok(T.sanitizeTile(r));
     }
+  }
+});
+
+const board = counts => Object.fromEntries(T.tileRows(counts).map((r, i) => [String.fromCharCode(97 + i), r]));
+const full = rects => { assert.ok(T.tileValid(rects)); assert.equal(T.tileGaps(rects).length, 0, 'the board has a gap'); };
+
+test('docking on a side of a cell splits it and the dragged cell takes that half', () => {
+  const out = T.tileDock(board([2]), 'b', 'a', 'b');
+  assert.deepEqual(plain(out.a), { x: 0, y: 0, w: 24, h: 12 });
+  assert.deepEqual(plain(out.b), { x: 0, y: 12, w: 24, h: 12 });
+  full(out);
+});
+
+test('docking on a board edge takes a full-height half and scales the rest', () => {
+  const out = T.tileDock(board([3, 2]), 'a', null, 'l');
+  assert.deepEqual(plain(out.a), { x: 0, y: 0, w: 12, h: 24 });
+  full(out);
+});
+
+test('a dock that would squeeze a cell under the minimum is refused', () => {
+  const rects = { a: { x: 0, y: 0, w: 3, h: 24 }, b: { x: 3, y: 0, w: 3, h: 24 }, c: { x: 6, y: 0, w: 18, h: 24 } };
+  assert.equal(T.tileDock(rects, 'c', 'a', 'l'), null);
+  assert.equal(T.tileDock(rects, 'a', 'a', 'l'), null);
+});
+
+test('one tall column on the left and a 2x2 grid on the right can be reached', () => {
+  let r = T.tileDock(board([3, 2]), 'a', null, 'l');
+  // Line the right side up into two even columns.
+  r = T.tileMoveEdge(r, 'b', 'r', 18 - (r.b.x + r.b.w));
+  r = T.tileMoveEdge(r, 'd', 'r', 18 - (r.d.x + r.d.w));
+  full(r);
+  assert.deepEqual(plain(r.a), { x: 0, y: 0, w: 12, h: 24 });
+  for (const k of ['b', 'c', 'd', 'e']) assert.equal(r[k].w, 6, `${k} is not a quarter`);
+  assert.equal(r.b.x + r.b.w, r.c.x);
+  assert.equal(r.d.x + r.d.w, r.e.x);
+});
+
+test('two big columns on top and small cells below can be reached', () => {
+  let r = T.tileDock(board([3, 3]), 'a', null, 't');
+  r = T.tileDock(r, 'b', 'a', 'r');
+  r = T.tileDock(r, 'c', 'f', 'r');
+  full(r);
+  assert.equal(r.a.y, 0);
+  assert.equal(r.b.y, 0);
+  assert.equal(r.a.w, 12);
+  assert.equal(r.b.w, 12);
+  assert.equal(r.a.h, r.b.h);
+  for (const k of ['c', 'd', 'e', 'f']) assert.ok(r[k].y === r.a.h && r[k].w < 12, `${k} is not a small cell below`);
+});
+
+test('random docks never overlap and never break the minimum size', () => {
+  let seed = 11;
+  const rnd = n => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  let rects = board([3, 3]);
+  const ids = Object.keys(rects);
+  for (let i = 0; i < 300; i++) {
+    const id = ids[rnd(6)], tg = rnd(7) === 6 ? null : ids[rnd(6)];
+    const out = T.tileDock(rects, id, tg, 'lrtb'[rnd(4)]);
+    if (out) { assert.ok(T.tileValid(out)); assert.equal(Object.keys(out).length, 6); rects = out; }
   }
 });
