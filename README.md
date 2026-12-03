@@ -217,6 +217,28 @@ whatever they can do without you, instead of stopping at the first question:
 When you are back, each session shows a **While you were away** card listing what it did and
 what it put off.
 
+### Phone app
+
+Use HQ from an Android phone, from anywhere: see your sessions, answer questions and approvals,
+send messages, start or resume sessions, and get a notification when a session needs you or
+finishes. Your phone and HQ meet at a small relay in your own free Cloudflare account, and they
+encrypt everything, so the relay cannot read it. Nothing to pay, no VPN, no open ports.
+
+1. In HQ, open **Settings > Phone**, turn it on and press **Make my relay**. On the page that
+   opens, sign in or sign up to Cloudflare (free, no card), connect GitHub when it asks, and
+   press **Deploy**.
+2. When it is done, open your relay's address (Cloudflare shows it). The page shows the address
+   to copy: paste it into **Relay address** in HQ.
+3. Install the HQ app on your phone. Until it comes with a release: open the latest **Checks**
+   run on this repository's Actions tab, download **hq-android**, unzip it and open
+   `app-debug.apk` on the phone (Android asks you to allow the install).
+4. In HQ press **Show pairing code**, and in the app press **Scan the code**.
+
+Keep the app running for the notifications: it shows a small "Connected to HQ" notification
+while it is. Tap **Let HQ run in the background** in the app if it offers it, or Android may
+cut the connection to save battery. HQ has to be open on your computer. To unpair, use
+**Remove** in Settings > Phone, or **Unpair this phone** in the app.
+
 ### Settings
 
 Click the gear (or press **Ctrl+,**) for the theme, notifications, the default

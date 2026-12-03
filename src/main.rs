@@ -15,6 +15,7 @@ mod icon;
 #[cfg(target_os = "macos")]
 mod macos;
 mod mcp;
+mod phone;
 mod presence;
 mod secret;
 mod session;
@@ -1037,6 +1038,7 @@ fn main() {
             shell::explorer_menu_status,
             shell::set_explorer_menu,
             presence::set_keep_busy,
+            phone::list_folders,
             #[cfg(not(target_os = "macos"))]
             icon::pick_app_icon,
             #[cfg(not(target_os = "macos"))]

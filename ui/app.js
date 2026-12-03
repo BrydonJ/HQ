@@ -1938,13 +1938,18 @@ class Cell {
     return (this.backend === 'claude' && mode === 'queue') || (this.backend === 'hermes' && mode === 'steer');
   }
 
-  /** Keeps a message sent mid-turn until the turn ends; for Hermes steer, stops the turn so that is now. */
-  holdMessage(text, images) {
-    this.input.value = '';
-    autoGrow(this.input);
-    slashClose(this);
-    this.attachments = [];
-    this.renderAttachments();
+  /**
+   * Keeps a message sent mid-turn until the turn ends; for Hermes steer, stops the turn so that is now.
+   * `fromComposer`: false for one sent from the phone app (phone.js), which leaves the composer's draft alone.
+   */
+  holdMessage(text, images, fromComposer = true) {
+    if (fromComposer) {
+      this.input.value = '';
+      autoGrow(this.input);
+      slashClose(this);
+      this.attachments = [];
+      this.renderAttachments();
+    }
     saveState();
     const steer = this.busySendMode() === 'steer';
     const bubble = this.append(userBubble(text, images.map(i => i.url), Date.now()));
@@ -6280,8 +6285,22 @@ function sanitizeSettings(x) {
     // How sessions an agent starts open: 'full' like any other, or 'dock' (collapsed, into the starter's tray while the
     // starter is open, else the dock). Boards saved with the old 'small' (half size) dock them.
     childCells: v.childCells === 'full' ? 'full' : 'dock',
+    // The phone app (phone.js): off until turned on; the relay's origin; the paired phones' public keys.
+    phoneEnabled: v.phoneEnabled === true,
+    phoneRelay: typeof v.phoneRelay === 'string' && v.phoneRelay.length <= 300 && /^https:\/\/[^\s/]+$/.test(v.phoneRelay) ? v.phoneRelay : '',
+    phones: sanitizePhones(v.phones),
     mcpMaxSpawned: Number.isInteger(v.mcpMaxSpawned) && v.mcpMaxSpawned >= 0 && v.mcpMaxSpawned <= MCP_MAX_SPAWNED_CAP ? v.mcpMaxSpawned : MCP_DEFAULT_MAX_SPAWNED,
   };
+}
+/** The paired phones: { id, name, pub, createdMs, seenMs }, with a P-256 public key each. */
+function sanitizePhones(list) {
+  if (!Array.isArray(list)) return [];
+  const ok = p => p && typeof p === 'object' && typeof p.id === 'string' && /^[A-Za-z0-9_-]{22}$/.test(p.id)
+    && typeof p.pub === 'string' && /^[A-Za-z0-9_-]{87}$/.test(p.pub);
+  return list.filter(ok).slice(0, 10).map(p => ({
+    id: p.id, pub: p.pub, name: typeof p.name === 'string' && p.name.trim() ? p.name.trim().slice(0, 40) : 'Phone',
+    createdMs: Number.isFinite(p.createdMs) ? p.createdMs : 0, seenMs: Number.isFinite(p.seenMs) ? p.seenMs : 0,
+  }));
 }
 app.settings = sanitizeSettings(null);
 
@@ -6295,6 +6314,7 @@ function applySettings() {
   applyAppearance();
   invoke('set_claude_path', { path: app.settings.claudePath || null }).catch(() => {}); // the backend uses it for every claude it starts
   if (codexAvailable()) invoke('set_codex_path', { path: app.settings.codexPath || null }).catch(() => {});
+  phoneApply();
 }
 
 /** Theme, custom colours, hidden header buttons and the fade. Cheap, so a colour picker can call it while it is dragged. */
@@ -6551,7 +6571,7 @@ function renderSettings() {
     return el;
   };
   if (settingsTab === 'developer' && !app.settings.developer) settingsTab = 'general';
-  const tabs = [['general', 'General'], ['appearance', 'Appearance'], ['deputy', 'Deputy'], ...(app.settings.developer ? [['developer', 'Developer']] : [])];
+  const tabs = [['general', 'General'], ['appearance', 'Appearance'], ['deputy', 'Deputy'], ['phone', 'Phone'], ...(app.settings.developer ? [['developer', 'Developer']] : [])];
   settingsPanel.querySelector('#settings-tabs').replaceChildren(...tabs.map(([key, label]) => h('button', {
     class: `settings-tab${settingsTab === key ? ' on' : ''}`, role: 'tab', 'aria-selected': String(settingsTab === key), text: label,
     onclick: () => { settingsTab = key; renderSettings(); },
@@ -6559,6 +6579,10 @@ function renderSettings() {
   const body = settingsPanel.querySelector('#settings-body');
   if (settingsTab === 'appearance') {
     body.replaceChildren(...renderAppearanceSettings(row, toggle, select));
+    return;
+  }
+  if (settingsTab === 'phone') {
+    body.replaceChildren(...phoneSettingsRows(row, toggle).filter(Boolean));
     return;
   }
   if (settingsTab === 'deputy') {

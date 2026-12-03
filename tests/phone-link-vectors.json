@@ -1,0 +1,33 @@
+{
+  "note": "Shared by tests/phone-link.test.cjs and the Android app's LinkTest.kt: both implementations must agree on every value.",
+  "hqStatic": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgLXiBxEXenEO9BPizmVVP6y0sMkCDSfwKh21MYdXOQGGhRANCAAQl+/PeMfYGWTc0tmW6nR/5SvwV5Ir9RTZqZ06lJavjB+HgQriy1nyl1r1gmda/jJh3r383NWKpOvlt1FUTUsFB",
+  "phoneStatic": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgU8TBi4AzQZ6nQ4s/bTYHXXwx9T2gdlacxWkLV/vM7iuhRANCAATkSCbS+YkiCaH8SdTSu0GvPwHYPt2vVuNAdaM1O0FQx+yvvq8aKwhRMHyE+MrGUl/aQTZYht5ddm61jssoFZ0Z",
+  "hqEph": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgVeAEWDOsscWkJYagvtM+31mFwSSqP7MkKFxOWiujEHihRANCAAR4cn6VG5EtBYDXefXAzM8E0cdZ0hUUkf4WK2Y128lTRM6fhf4F5mQLkLfiAbJl0CF9+TwmMwkJqs0v5zZrV6pl",
+  "phoneEph": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgPmC0q1Mt5nL3T+bSuq7AsLxCAinDoyt6u7QgSRmcmeuhRANCAARfjFEBTdgSmLaCwXJGRZDTufMiwi/4pQc/cpYcd49AzCCPW/nhnl42kXSiBAbDjsl8YEdGG8/HOmHvTwEFK9L2",
+  "hqStaticPub": "BCX7894x9gZZNzS2ZbqdH_lK_BXkiv1FNmpnTqUlq-MH4eBCuLLWfKXWvWCZ1r-MmHevfzc1Yqk6-W3UVRNSwUE",
+  "phoneStaticPub": "BORIJtL5iSIJofxJ1NK7Qa8_Adg-3a9W40B1ozU7QVDH7K--rxorCFEwfIT4ysZSX9pBNliG3l12brWOyygVnRk",
+  "hqEphPub": "BHhyfpUbkS0FgNd59cDMzwTRx1nSFRSR_hYrZjXbyVNEzp-F_gXmZAuQt-IBsmXQIX35PCYzCQmqzS_nNmtXqmU",
+  "phoneEphPub": "BF-MUQFN2BKYtoLBckZFkNO58yLCL_ilBz9ylhx3j0DMII9b-eGeXjaRdKIEBsOOyXxgR0Ybz8c6Ye9PAQUr0vY",
+  "code": "AQIDBAUGBwgJCgsMDQ4PEA",
+  "phoneId": "4i5PbtQioAHRQYnAz6rvAW",
+  "pairProof": "iV_3VZYT1uZpUcCcm_VaDZ2tqTdDNCQL7WrijQHUQG4",
+  "toHq": "7DRDeNg9QCP1d3RR092ZvzFi3pA5c_a5_82V5wZTYFo",
+  "toPhone": "JTp7VKqK91OaaSPgJBPNE-vU8VP8vnA7N1KEbTSLSz0",
+  "hqFrames": [
+    {
+      "plain": "{\"t\":\"ok\"}",
+      "frame": "{\"c\":\"lglX-8YyqoqadshX1zp6W8r9ERdKZF2VflY\"}"
+    },
+    {
+      "plain": "{\"t\":\"board\",\"board\":{\"cells\":[]}}",
+      "frame": "{\"c\":\"988nLl9nyj43U6hn-Ml1Sv9lNlG4sVS4hMErPaoFenZcC5qHMW7EBOL7bgiLxawVkqI\"}"
+    }
+  ],
+  "phoneFrames": [
+    {
+      "plain": "{\"t\":\"hi\",\"name\":\"Pixel\",\"visible\":true}",
+      "frame": "{\"c\":\"V8uWzA-mFyWIk0zJwfEuq0U2Vs_8r2XYwThxv5VDeUC7jqWHIzW5Bsxng4AZCZAQ7crwzaHwyJU\"}"
+    }
+  ],
+  "pairLink": "https://hq-relay.example.workers.dev/pair#v=1&r=AAAAAAAAAAAAAAAAAAAAAA&k=BCX7894x9gZZNzS2ZbqdH_lK_BXkiv1FNmpnTqUlq-MH4eBCuLLWfKXWvWCZ1r-MmHevfzc1Yqk6-W3UVRNSwUE&c=AQIDBAUGBwgJCgsMDQ4PEA&n=HQ"
+}
