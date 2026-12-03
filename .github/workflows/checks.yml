@@ -31,3 +31,33 @@ jobs:
         run: cargo test --locked
       - name: Build
         run: cargo build --locked
+
+  # The phone relay (relay/): its own tests, and HQ's phone link end to end through it.
+  relay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Relay tests
+        working-directory: relay
+        run: |
+          npm ci
+          npm test
+
+  # The Android app (android/): its link's tests against HQ's vectors, then a debug APK to try.
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Use JDK 17
+        run: echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+      - name: Test and build the app
+        working-directory: android
+        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: hq-android
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

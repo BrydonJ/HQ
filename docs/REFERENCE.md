@@ -118,6 +118,32 @@ Everything HQ does, in detail. New to HQ? Start with the [README](../README.md).
     size is learned from the first reply.
   - The cell's meta line, and the hover, also show the cost Claude Code reported in this HQ
     run (a total of what `result` messages say; it starts again from 0 when HQ restarts).
+- **Phone app** (Settings > Phone; the Android app is in `android/`, the relay in `relay/`):
+  HQ from an Android phone through a relay each user deploys to their own Cloudflare account.
+  - The relay is a Worker with one Durable Object per HQ (free plan: SQLite-backed objects and
+    the WebSocket Hibernation API, so an idle link costs nothing and Cloudflare answers the
+    `ping` keep-alives itself). HQ and the phone both connect out to it over WebSockets.
+  - The first HQ to connect to a room owns it (a hash of its token is kept); phones may join only
+    a room an HQ owns, 10 at once. The relay forwards opaque frames and never sees a key.
+  - Pairing: **Show pairing code** shows a QR code with the relay, HQ's room, HQ's public key and a
+    one-time 16-byte code (it works once, for 10 minutes, and 5 wrong tries end it). The code
+    never reaches the relay: the phone proves it read it with an HMAC.
+  - Each connection: ECDH P-256 (ephemeral and long-term keys), HKDF-SHA256, then AES-256-GCM
+    with a counter nonce per direction, so a replayed, reordered or changed frame breaks the
+    link. `ui/phonelink.js` and the app's `Link.kt` share test vectors
+    (`tests/phone-link-vectors.json`).
+  - HQ keeps its private key in the WebView's IndexedDB as a non-extractable key. The app keeps
+    its own wrapped with an Android Keystore key.
+  - What a phone can do runs through the same paths as the desktop: a message is sent as if
+    typed, a prompt is answered through its own card, new and resumed sessions open as cells.
+    Masked prompts (passwords, codes) stay at the computer.
+  - The full board goes to a phone while the app is on screen, a light one (states and prompts)
+    while it runs in the background, which is what its notifications use. Nothing is sent while
+    no phone is connected.
+  - The app is a foreground service ("Connected to HQ") with no push service: it notifies when a
+    session starts waiting on you, and when one finishes while the app is out of sight.
+  - **Remove** in Settings > Phone ends a phone's access at once; **Start over** makes a new key
+    and room, so every phone pairs again.
 - **Remote Control** (Settings) lets you continue Claude sessions from claude.ai/code or the
   Claude mobile app. Prompts and permission answers from there show up in the cell.
   - It needs claude.ai subscription sign-in. The setting is hidden when Claude reports that
@@ -542,4 +568,7 @@ Not yet tested: Hermes with the `mcpServers` HQ passes over ACP, and whether Her
 - Remote Control: whether a prompt typed on the phone shows in HQ was not tested (it needs the
   Claude app). HQ draws it when the CLI reports it. Whether claude.ai shows the title HQ expects
   was not tested either.
+- Phone app: tested with HQ's side and the relay running locally and a simulated phone. The
+  Android app's link code is tested against HQ's vectors; the app itself still needs a real
+  phone, and the relay a real Cloudflare deploy. There is no iPhone app.
 - @-file mentions are not implemented yet.

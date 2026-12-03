@@ -1626,3 +1626,11 @@ input[type=color]::-webkit-color-swatch { border: 0; border-radius: 2px; }
   100% { transform: rotate(-360deg) scale(1); }
 }
 @media (prefers-reduced-motion: reduce) { #settings-btn.dev-unlock .codicon, #settings-btn.dev-lock .codicon { animation: none; } }
+
+/* Settings > Phone (phone.js) */
+.phone-relay { width: 280px; flex: none; }
+.phone-qr { display: flex; justify-content: center; margin: 10px 0 4px; }
+.phone-qr canvas { border-radius: 6px; image-rendering: pixelated; }
+.phone-devices { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.phone-device { display: flex; align-items: center; gap: 10px; }
+.phone-device .desc { flex: 1; font-size: 11px; color: var(--fg-faint); }

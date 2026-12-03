@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HQ</string>
+    <string name="channel_link">Connection to HQ</string>
+    <string name="channel_link_desc">Keeps the app connected so it can tell you when a session needs you.</string>
+    <string name="channel_needs">A session needs you</string>
+    <string name="channel_done">A session finished</string>
+    <string name="link_on">Connected to %1$s</string>
+    <string name="link_wait">Connecting to HQ</string>
+    <string name="link_away">HQ is not open on your computer</string>
+    <string name="link_off">Offline: trying again</string>
+    <string name="link_keep">Keep this running for alerts from HQ</string>
+    <string name="disconnect">Disconnect</string>
+    <string name="needs_you">%1$s needs you</string>
+    <string name="needs_you_text">A prompt is waiting.</string>
+    <string name="finished">%1$s finished</string>
+    <string name="finished_text">It is waiting for your next message.</string>
+</resources>

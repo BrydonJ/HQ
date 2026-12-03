@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A cube, as in HQ's icon, in white: Android tints notification icons itself. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,2L21,7L12,12L3,7Z" />
+    <path
+        android:fillColor="#B3FFFFFF"
+        android:pathData="M3,8.7L11.2,13.3L11.2,22L3,17.4Z" />
+    <path
+        android:fillColor="#80FFFFFF"
+        android:pathData="M21,8.7L12.8,13.3L12.8,22L21,17.4Z" />
+</vector>
