@@ -191,6 +191,9 @@ Everything HQ does, in detail. New to HQ? Start with the [README](../README.md).
 - **Colors:** replies color headings, bold, italics, list markers and inline code, and code
   blocks tagged with a language are syntax highlighted (highlight.js, about 35 common
   languages). Untagged blocks stay plain.
+- **Your messages** keep the text as you typed it, but `inline code` and fenced code blocks are
+  shown as they are in replies (highlighted, with a copy button). Other Markdown marks (`*`,
+  `#`, lists) stay plain text.
 - **Copy:** a **Copy** button under each reply (on hover) copies it as Markdown, and each code
   block has its own copy button.
 - **Handoff:** the note button in the cell header asks Claude, beside the conversation (no extra
@@ -198,6 +201,9 @@ Everything HQ does, in detail. New to HQ? Start with the [README](../README.md).
   fresh session can continue from, then asks where to save it (`HANDOFF.md` in the session's
   folder by default). It replaces the old export button.
 - **Drafts:** text you have typed but not sent is kept in the board, and is back after a restart.
+- **Wrapping:** with text selected in the composer, typing `'`, `"`, a backtick, `(`, `[` or `{`
+  wraps the selection in that pair instead of replacing it. The text stays selected, so typing
+  again wraps it again; Ctrl+Z undoes the wrap.
 - **Slash commands:** type `/` at the start of the composer, or after a space anywhere in the
   text, to list the commands Claude reports (built-in ones, skills and custom commands). Arrow
   keys pick, Tab or Enter completes, Esc closes. A command that is already complete is sent by

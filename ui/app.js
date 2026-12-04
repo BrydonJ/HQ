@@ -639,6 +639,7 @@ class Cell {
 
     this.input.addEventListener('keydown', e => {
       if (slashKeydown(this, e)) return;
+      if (wrapKeydown(this.input, e)) return;
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         this.submit();
