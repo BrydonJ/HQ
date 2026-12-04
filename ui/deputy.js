@@ -87,9 +87,13 @@ function deputyIds(v) {
 function deputyTyping(card) {
   const fields = typeof card.querySelectorAll === 'function' ? [...card.querySelectorAll('input[type=text], textarea')] : [];
   if (card.feedback && !fields.includes(card.feedback)) fields.push(card.feedback);
-  // Focus alone counts only while HQ is the active window: HQ focuses a card's box by itself.
-  const here = typeof document.hasFocus !== 'function' || document.hasFocus();
-  return fields.some(f => (f.value || '').trim() || (here && document.activeElement === f));
+  // Focus alone counts only while the box's window is the active one (HQ's, or the session's pop-out):
+  // HQ focuses a card's box by itself.
+  const focused = f => {
+    const doc = f.ownerDocument || document;
+    return (typeof doc.hasFocus !== 'function' || doc.hasFocus()) && doc.activeElement === f;
+  };
+  return fields.some(f => (f.value || '').trim() || focused(f));
 }
 
 function newDeputyId() {

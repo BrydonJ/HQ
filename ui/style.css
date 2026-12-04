@@ -1626,3 +1626,20 @@ input[type=color]::-webkit-color-swatch { border: 0; border-radius: 2px; }
   100% { transform: rotate(-360deg) scale(1); }
 }
 @media (prefers-reduced-motion: reduce) { #settings-btn.dev-unlock .codicon, #settings-btn.dev-lock .codicon { animation: none; } }
+
+/* ---------- pop-outs: a session in a window of its own (popout.js) ---------- */
+#grid.all-popped::before { content: "Every session is in a window of its own. Close one, or use its pop-out button, to bring it back."; margin: auto; color: var(--fg-faint); text-align: center; padding: 0 24px; }
+#grid.free.all-popped { display: flex; }
+/* Dragged past the window's edge: let go there and it opens in a window of its own. */
+.cell.lifted.tearing { opacity: 0.55; box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5), 0 0 0 2px var(--accent); }
+body.cell-tearing .drop-slot { opacity: 0; }
+body.popout-body { padding: 0; background: var(--bg-alt); }
+#popout-board { display: flex; flex: 1; min-height: 0; min-width: 0; }
+#popout-board > .cell { flex: 1 1 0; border-radius: 0; border-width: 0; }
+#popout-board > .cell.focused { border-color: transparent; }
+/* Board buttons mean nothing in a window of its own; its own pop-out button (back to the board) always shows. */
+.popout-body .cell-head > .act-max, .popout-body .cell-head > .act-collapse,
+.popout-body .cell-head > .act-orch, .popout-body .cell-head > .act-group { display: none !important; }
+.popout-body .cell-head > .act-popout { display: inline-flex !important; order: 998 !important; }
+.popout-body .cell-head > .act-close { order: 999 !important; }
+.popout-body .cell-head { cursor: default; }
