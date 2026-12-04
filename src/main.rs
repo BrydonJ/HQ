@@ -15,6 +15,7 @@ mod icon;
 #[cfg(target_os = "macos")]
 mod macos;
 mod mcp;
+mod popout;
 mod presence;
 mod secret;
 mod session;
@@ -969,10 +970,13 @@ fn main() {
         .manage(update::PendingUpdate::default())
         .manage(Profile(profile))
         .manage(CloseGuard::default())
+        .manage(popout::Closing::default())
         // A first start can ask for a session too; the UI takes it once the board is back.
         .manage(Launches(std::sync::Mutex::new(parse_launch(&std::env::args().collect::<Vec<_>>()).into_iter().collect())))
         .invoke_handler(tauri::generate_handler![
             spawn_session,
+            popout::close_popout,
+            popout::focus_popout,
             send_line,
             kill_session,
             read_image,
@@ -1042,15 +1046,26 @@ fn main() {
             #[cfg(not(target_os = "macos"))]
             icon::reset_app_icon,
         ])
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
                 if window.label() == "main" && !window.state::<CloseGuard>().let_through(CLOSE_ANSWER_WAIT) {
                     api.prevent_close();
                     let _ = window.emit("close-requested", ());
+                } else {
+                    popout::close_requested(window, api);
                 }
             }
+            tauri::WindowEvent::Destroyed if window.label() == "main" => popout::close_all(window.app_handle()),
+            _ => {}
         })
         .setup(|app| {
+            // The main window is built here rather than from tauri.conf.json ("create": false), as only
+            // here can it be given the handler that opens a session's pop-out window (popout.rs).
+            let config = app.config().app.windows.iter().find(|w| w.label == "main").cloned().ok_or("tauri.conf.json has no main window")?;
+            let opener = app.handle().clone();
+            tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
+                .on_new_window(move |url, features| popout::open(&opener, &url, features))
+                .build()?;
             #[cfg(not(target_os = "macos"))]
             icon::apply(app.handle());
             mcp::start(app.handle(), app.state::<Profile>().0.as_deref());

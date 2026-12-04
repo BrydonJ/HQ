@@ -161,6 +161,9 @@ ui/afk.js        AFK mode: tells sessions you are away, answers or defers their 
 ui/layout.js     the board: free layout, By project lanes, orchestrator columns, splitters,
                  moving and resizing cells, groups, the glide between layouts
 ui/tiles.js      the free layout's geometry: placing, resizing and freeing cells on a snap grid
+ui/popout.js     pop-outs: a session torn out into a window of its own (the cell's elements move
+                 into it; its process, channel and state stay on the main page), and back
+src/popout.rs    opens a pop-out's window for the page's window.open, refuses any other
 ui/render.js     markdown (raw HTML escaped, http(s) links only; incremental while streaming),
                  tool rows, line diffs, images, project colors
 ui/style.css     slate and pastel look, and a light theme
