@@ -370,6 +370,118 @@ function imageNote() {
   return h('span', { class: 'image-note', text: '[image omitted]' });
 }
 
+// ---------- your own messages: code only ----------
+//
+// A message you send keeps its text as you typed it, except for code: `inline code` and fenced
+// blocks are shown the way they are in Claude's replies. The rest of Markdown (*, _, #, lists) is
+// left alone, since prompts are full of those characters used plainly. The rules follow
+// CommonMark: a fence is three or more backticks or tildes at the start of a line (up to three
+// spaces in), closed by a line of at least as many of the same character, or by the end of the
+// message; a code span is a run of backticks closed by a run of the same length in the same
+// paragraph, and a run with no partner is plain text.
+
+const USER_FENCE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
+
+/**
+ * Splits a message you sent into parts: { type: 'text', text }, { type: 'code', text } (inline)
+ * and { type: 'block', text, lang } (fenced). Only the code marks, a code span's padding space
+ * and the line breaks around a block are left out, so nothing you typed is lost.
+ */
+function userCodeParts(text) {
+  const parts = [];
+  const pushText = t => {
+    if (!t) return;
+    const last = parts[parts.length - 1];
+    if (last && last.type === 'text') last.text += t;
+    else parts.push({ type: 'text', text: t });
+  };
+  const lines = String(text ?? '').split(/\r?\n/);
+  let plain = [];
+  const flush = () => {
+    if (!plain.length) return;
+    for (const p of userInlineParts(plain.join('\n'))) p.type === 'text' ? pushText(p.text) : parts.push(p);
+    plain = [];
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const open = USER_FENCE.exec(lines[i]);
+    // A backtick fence's info string cannot hold a backtick (that line is inline code instead).
+    if (!open || (open[2][0] === '`' && open[3].includes('`'))) {
+      plain.push(lines[i]);
+      continue;
+    }
+    flush();
+    const indent = open[1].length;
+    const mark = open[2];
+    const body = [];
+    let j = i + 1;
+    for (; j < lines.length; j++) {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(lines[j]);
+      if (close && close[1][0] === mark[0] && close[1].length >= mark.length) break;
+      // Lines inside lose as much leading space as the fence was indented, as in CommonMark.
+      body.push(lines[j].replace(new RegExp(`^ {0,${indent}}`), ''));
+    }
+    parts.push({ type: 'block', text: body.join('\n'), lang: open[3].trim().split(/\s+/)[0] || '' });
+    i = j; // past the closing line (or the end)
+  }
+  flush();
+  // A block is shown on its own line, so one blank line before or after it would show twice.
+  for (let k = 0; k < parts.length; k++) {
+    if (parts[k].type !== 'text') continue;
+    if (parts[k - 1]?.type === 'block') parts[k].text = parts[k].text.replace(/^\n/, '');
+    if (parts[k + 1]?.type === 'block') parts[k].text = parts[k].text.replace(/\n$/, '');
+  }
+  return parts.filter(p => p.type !== 'text' || p.text);
+}
+
+/** The inline code spans of a run of plain lines (no fences in it). */
+function userInlineParts(text) {
+  const parts = [];
+  let from = 0;   // the start of text not yet put in a part
+  let at = 0;     // where to look for the next backtick run
+  while (at < text.length) {
+    const open = text.indexOf('`', at);
+    if (open < 0) break;
+    let n = 1;
+    while (text[open + n] === '`') n++;
+    // The closing run: exactly n backticks, before a blank line ends the paragraph.
+    let close = -1;
+    const end = (() => { const b = /\n[ \t]*\n/.exec(text.slice(open)); return b ? open + b.index : text.length; })();
+    for (let k = open + n; k < end;) {
+      const c = text.indexOf('`', k);
+      if (c < 0 || c >= end) break;
+      let m = 1;
+      while (text[c + m] === '`') m++;
+      if (m === n) { close = c; break; }
+      k = c + m;
+    }
+    if (close < 0) { at = open + n; continue; } // no partner: the run is plain text
+    if (open > from) parts.push({ type: 'text', text: text.slice(from, open) });
+    let code = text.slice(open + n, close).replace(/\r?\n/g, ' ');
+    // One space each side is padding (so `` `x` `` can show a backtick), unless the code is only spaces.
+    if (code.length > 1 && code[0] === ' ' && code[code.length - 1] === ' ' && code.trim()) code = code.slice(1, -1);
+    parts.push({ type: 'code', text: code });
+    from = at = close + n;
+  }
+  if (from < text.length) parts.push({ type: 'text', text: text.slice(from) });
+  return parts;
+}
+
+/** The text of a message you sent, with its code shown as code (see userCodeParts). */
+function userTextView(text) {
+  const el = h('div', { class: 'md user-text' });
+  el._src = text;
+  for (const part of userCodeParts(text)) {
+    if (part.type === 'text') el.append(part.text);
+    else if (part.type === 'code') el.append(h('code', { text: part.text }));
+    else {
+      const t = document.createElement('template');
+      t.innerHTML = codeBlock(part.text, part.lang); // escaped there; the lang is escaped too
+      el.append(t.content);
+    }
+  }
+  return el;
+}
+
 function userBubble(text, imageUrls, ms, omitted = 0) {
   return h('div', { class: 'item user' },
     h('div', { class: 'bubble' },
@@ -377,7 +489,7 @@ function userBubble(text, imageUrls, ms, omitted = 0) {
       (imageUrls && imageUrls.length) || omitted
         ? h('div', { class: 'bubble-images' }, (imageUrls || []).map(src => h('img', { class: 'thumb', src, alt: 'image' })), Array.from({ length: omitted }, imageNote))
         : null,
-      text ? h('div', { text }) : null));
+      text ? userTextView(text) : null));
 }
 
 /** A small time in the corner of a prompt or reply; the date is added once it is not today. Null for a bad time. */

@@ -697,6 +697,10 @@ body:not(.fade-buttons):not(.hover-buttons) .cell.wm-on .cell-head:hover > .icon
   padding: 6px 10px; white-space: pre-wrap; word-wrap: break-word; color: var(--fg-strong);
 }
 .bubble.queued { opacity: 0.6; border-style: dashed; }
+/* Your own message: plain text, with its `code` and fenced blocks drawn as in Claude's replies (render.js userTextView). */
+.bubble .user-text .code-block { margin: 6px 0; white-space: normal; }
+.bubble .user-text .code-block:first-child { margin-top: 2px; }
+.bubble .user-text .code-block:last-child { margin-bottom: 2px; }
 .bubble-images { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 4px; }
 /* Images a session shared (SendUserFile, show_image): big enough to read, click for full size. */
 .shared-images { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
