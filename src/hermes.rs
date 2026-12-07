@@ -95,6 +95,23 @@ fn valid_session_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// Where the HQ token a session's MCP spec was frozen with is kept, beside HQ's copy of it.
+fn token_path(mirror: &Path, session: &str) -> PathBuf {
+    mirror.join(format!("{session}.mcp-token"))
+}
+
+/// The HQ tool token an earlier process of this session was given, so a reopened cell hands Hermes
+/// the same MCP spec. Hermes fingerprints the whole spec, token included, and swaps a changed one
+/// only while the session is idle (`acp_mcp_policy_conflict`, then a `session.mutate editor_mcp`
+/// refused as `session_busy`), so with a fresh token a session whose turn still runs in the gateway
+/// could not be reopened at all: "Hermes could not start the session: Internal error". It also
+/// keeps HQ's tools working for that running turn, whose MCP bridge still holds the token.
+fn stored_grant(mirror: &Path, opts: &SpawnOptions) -> Option<crate::mcp::Grant> {
+    let session = opts.resume.as_deref().filter(|id| !opts.fork && valid_session_id(id))?;
+    let token = fs::read_to_string(token_path(mirror, session)).ok()?;
+    crate::mcp::Grant::reuse(token.trim())
+}
+
 /// Starts `hermes acp` for a cell. Returns the same process id `Sessions::spawn` does, and the
 /// frontend talks to it the same way.
 pub fn spawn(app: &AppHandle, opts: SpawnOptions, events: Channel<InvokeResponseBody>) -> Result<u64, String> {
@@ -111,7 +128,7 @@ pub fn spawn(app: &AppHandle, opts: SpawnOptions, events: Channel<InvokeResponse
     hide_console(&mut cmd);
     let failed = |e: &dyn std::fmt::Display| format!("Could not start `{} acp` ({e}). Is Hermes Agent installed and on PATH?", hermes_program().display());
     // HQ's MCP server, through the stdio bridge: ACP agents must take a command, HTTP is optional.
-    let grant = if opts.mcp { crate::mcp::Grant::issue() } else { None };
+    let grant = if opts.mcp { stored_grant(&mirror, &opts).or_else(crate::mcp::Grant::issue) } else { None };
     let mcp_servers = Value::Array(grant.iter().map(|g| g.acp_server()).collect());
     // A session host runs it, translator and all, so it outlives HQ (host.rs).
     if let Some(conn) = app.state::<crate::hostlink::Link>().primary(app) {
@@ -171,6 +188,22 @@ const DISCARD_TIMEOUT: Duration = Duration::from_secs(60);
 /// Hermes starts in seconds and a load streams its replay as it goes, so two minutes of
 /// silence means it is stuck, not slow.
 const OPEN_QUIET: Duration = Duration::from_secs(120);
+
+/// The waits before HQ reattaches a session whose gateway link dropped (see `Bridge::schedule_reattach`).
+/// A `session/load` is what makes `hermes acp` dial its gateway again (and start it if it died):
+/// `session/list`, the nudge, reads a local catalog and never does.
+const REATTACH_WAITS: [Duration; 6] = if cfg!(test) {
+    [Duration::from_millis(50); 6]
+} else {
+    [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(30), Duration::from_secs(60), Duration::from_secs(120)]
+};
+/// How Hermes' ACP adapter words a turn whose gateway link dropped before its outcome arrived
+/// (`hermes_cli/gateway_client.py` `DISCONNECTED`, and the reconnect's own wording).
+const GATEWAY_LOST: &str = "Gateway disconnected";
+const GATEWAY_LOST_TURN: &str = "Hermes lost its link to its gateway during this turn, so HQ cannot tell yet whether the turn finished; the gateway may still be running it. HQ is reconnecting to the session and will show what Hermes did. Nothing was sent again.";
+const REATTACHED: &str = "Reconnected to Hermes. If it is still working on that turn, its progress shows here; nothing was sent again.";
+const CAUGHT_UP: &str = "Hermes finished this while HQ was not connected to the session:";
+const ATTACHED_WITHOUT_TOOLS: &str = "Hermes is busy with a turn in this session, so HQ reattached to it without updating the session's HQ tools. If HQ's tools fail in this session, revive it again once that turn is over.";
 
 /// Leads a side question asked in a fresh session, which has none of the conversation.
 const SIDE_FRESH_PREFACE: &str = "(HQ: you are answering a side question about another Hermes session that is busy with a turn. You cannot see its conversation; answer only from what follows, and do not use tools or carry on its work.)";
@@ -445,6 +478,59 @@ impl Replay {
         self.flush_text();
         self.lines
     }
+
+    /// The text the history ends with, when its last message is a reply in words (a turn that
+    /// finished), not a tool call or the user's prompt (one still running, or not yet answered).
+    fn final_reply(self) -> Option<String> {
+        let last = self.finish().pop()?;
+        let content = last["message"]["content"].as_array().filter(|_| last["type"] == "assistant")?;
+        match content.as_slice() {
+            [block] if block["type"] == "text" => block["text"].as_str().map(str::to_owned).filter(|t| !t.trim().is_empty()),
+            _ => None,
+        }
+    }
+}
+
+/// Starts the id of every note HQ writes in a Hermes chat, so `mirror_replies` can tell them apart.
+const NOTE_ID: &str = "hermes-note-";
+
+/// The last replies in words HQ's copy of a conversation holds, oldest first, read from its end;
+/// HQ's own notes are left out.
+fn mirror_replies(path: &Path) -> Vec<String> {
+    const TAIL: u64 = 1024 * 1024;
+    const KEEP: usize = 20;
+    let Ok(mut file) = File::open(path) else { return Vec::new() };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut bytes = Vec::new();
+    use std::io::{Seek, SeekFrom};
+    if file.seek(SeekFrom::Start(len.saturating_sub(TAIL))).is_err() || file.read_to_end(&mut bytes).is_err() {
+        return Vec::new();
+    }
+    let mut replies: Vec<String> = String::from_utf8_lossy(&bytes)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| v["type"] == "assistant" && !v["message"]["id"].as_str().is_some_and(|id| id.starts_with(NOTE_ID)))
+        .filter_map(|v| {
+            let text: String = v["message"]["content"].as_array()?.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect();
+            Some(text).filter(|t| !t.trim().is_empty())
+        })
+        .collect();
+    let skip = replies.len().saturating_sub(KEEP);
+    replies.drain(..skip);
+    replies
+}
+
+/// Whether HQ already showed `reply`: as one message, or as the last of the messages Hermes'
+/// history joins into one (a reply cut by commentary between model calls). A short text alone
+/// ("Done.") must match whole.
+fn reply_seen(reply: &str, shown: &str) -> bool {
+    let (reply, shown) = (reply.trim(), shown.trim());
+    reply == shown || (shown.chars().count() >= 20 && reply.ends_with(shown))
+}
+
+/// Whether Hermes failed a call because `hermes acp` lost its gateway link (see `GATEWAY_LOST`).
+fn gateway_lost(error: &str, details: Option<&str>) -> bool {
+    error.contains(GATEWAY_LOST) || details.is_some_and(|d| d.contains(GATEWAY_LOST))
 }
 
 /// Hermes' ACP sessions, newest first, for the resume list: each one's `sessionId`, `cwd`,
@@ -584,6 +670,8 @@ enum Call {
     SidePrompt { fork: String },
     /// `session/list` written to a turn gone quiet (see `TURN_NUDGE`); its answer is not used.
     Nudge,
+    /// `session/load` of the cell's own session after its gateway link dropped (see `REATTACH_WAITS`).
+    Reattach,
     /// A model or mode change the cell asked for, sent once Hermes was idle (see `Held`).
     Held(Held),
     /// The cell's own model or mode, set before anything the cell sent is passed on.
@@ -647,6 +735,16 @@ struct Bridge {
     opts: SpawnOptions,
     /// ACP `mcpServers` for the sessions this process opens: HQ's own server, or none.
     mcp_servers: Value,
+    /// What the cell's own session was opened with: `mcp_servers`, or none when Hermes was busy and
+    /// HQ attached without touching the session's tools (`ATTACHED_WITHOUT_TOOLS`).
+    open_servers: Value,
+    /// While a load of an existing session runs: its history replay, to show a reply HQ missed.
+    catch_up: Option<Replay>,
+    /// When to reattach the session after its gateway link dropped; how many tries so far; and
+    /// whether that `session/load` is in flight. Queued prompts wait meanwhile.
+    reattach_at: Option<Instant>,
+    reattach_tries: usize,
+    reattaching: bool,
     next_rpc: u64,
     calls: HashMap<u64, Call>,
     session: Option<String>,
@@ -746,7 +844,12 @@ impl Bridge {
             mirror_dir,
             mirror: None,
             opts,
+            open_servers: mcp_servers.clone(),
             mcp_servers,
+            catch_up: None,
+            reattach_at: None,
+            reattach_tries: 0,
+            reattaching: false,
             next_rpc: 0,
             calls: HashMap::new(),
             session: None,
@@ -825,7 +928,7 @@ impl Bridge {
             // A deferred change counts only while release() could send it, or the loop would spin.
             let deferred_clock = self.deferred_retry.filter(|_| self.can_release());
             let held_clock = self.held_retry.into_iter().chain(self.applying_since.map(|at| at + HELD_ANSWER)).chain(deferred_clock).min();
-            if let Some(at) = held_clock.into_iter().chain(self.prompt_retry.as_ref().map(|r| r.at)).min() {
+            if let Some(at) = held_clock.into_iter().chain(self.prompt_retry.as_ref().map(|r| r.at)).chain(self.reattach_at).min() {
                 let retry = at.saturating_duration_since(Instant::now());
                 wait = Some(wait.map_or(retry, |w| w.min(retry)));
             }
@@ -839,6 +942,9 @@ impl Bridge {
                         self.held_unanswered();
                         if self.prompt_retry.as_ref().is_some_and(|r| r.at <= Instant::now()) {
                             self.resend_prompt();
+                        }
+                        if self.reattach_at.is_some_and(|at| at <= Instant::now()) {
+                            self.reattach();
                         }
                         if self.held_retry.is_some_and(|at| at <= Instant::now()) {
                             self.held_retry = None;
@@ -1017,6 +1123,7 @@ impl Bridge {
                 self.release();
             }
             Call::Nudge => {}
+            Call::Reattach => self.reattached(result),
         }
     }
 
@@ -1040,7 +1147,18 @@ impl Bridge {
                     None => self.fatal(&format!("Hermes could not start the session: {error}")),
                 }
             }
-            Call::Initialize | Call::Open { .. } => self.fatal(&format!("Hermes could not start the session: {error}")),
+            // Hermes would swap the session's MCP spec for this process's only while it is idle (see
+            // `stored_grant`), and a turn still runs in the gateway: attach without touching it, so the
+            // cell follows that turn. Its tools keep the spec they were frozen with.
+            Call::Open { loaded: Some(id), fork_of: None } if is_busy(error, details) && self.open_servers.as_array().is_some_and(|s| !s.is_empty()) => {
+                self.open_servers = json!([]);
+                self.loading = true;
+                self.catch_up = Some(Replay::default()); // the refused load's replay is drawn again
+                let params = json!({ "sessionId": id, "cwd": self.opts.cwd, "mcpServers": [] });
+                self.call("session/load", params, Call::Open { loaded: Some(id), fork_of: None });
+            }
+            // A bare "Internal error" hides why; Hermes puts the reason in its details.
+            Call::Initialize | Call::Open { .. } => self.fatal(&format!("Hermes could not start the session: {}", rpc_error(error, details))),
             // The same lost turn, met mid-session (the gateway restarted under an open cell): every
             // prompt is refused until it is discarded, and a `/discard` HQ wraps in a note or task
             // prompt is not one Hermes recognises. HQ discards it and resends a prompt Hermes took
@@ -1059,6 +1177,14 @@ impl Bridge {
                     let result = discard_lost_turn(&session, &cwd);
                     let _ = events.send(Event::LostTurnDiscarded { session, result });
                 });
+            }
+            // `hermes acp` lost its socket to the gateway before the turn's outcome reached it. The turn
+            // may well run on there (closing a viewer never stops it), so nothing is sent again: HQ
+            // reattaches the session, which dials the gateway again, and shows what came of it.
+            Call::Prompt { started, .. } if gateway_lost(error, details) && self.session.is_some() => {
+                self.reattach_tries = 0;
+                self.schedule_reattach();
+                self.turn_ended(started, "error", &Value::Null, Some(GATEWAY_LOST_TURN));
             }
             // Failed before any tool ran, so it did nothing outside Hermes: sent again after a wait.
             Call::Prompt { started, prompt, tries, .. } if details == Some(TURN_FAILED) && !self.turn_acted && !self.turn_stopped && !prompt.is_null() && tries < UNSTARTED_RETRIES.len() => {
@@ -1121,6 +1247,19 @@ impl Bridge {
             // The cell keeps whatever Hermes is really using; system/init reports that.
             Call::Setup(_) => self.setup_done(),
             Call::Nudge => {}
+            Call::Reattach => {
+                self.loading = false;
+                self.reattaching = false;
+                self.catch_up = None;
+                self.reattach_tries += 1;
+                if self.reattach_tries < REATTACH_WAITS.len() {
+                    self.schedule_reattach();
+                } else {
+                    self.reattach_tries = 0;
+                    self.note(&format!("HQ could not reconnect to Hermes ({}). Right-click this cell's header and choose Revive session to try again.", rpc_error(error, details)));
+                }
+                self.release();
+            }
         }
     }
 
@@ -1143,6 +1282,7 @@ impl Bridge {
             // with a brand new session, and load says plainly that it found nothing.
             Some(id) => {
                 self.loading = true;
+                self.catch_up = Some(Replay::default());
                 self.todos_known = false; // until the replay brings a full write
                 let params = json!({ "sessionId": id, "cwd": cwd, "mcpServers": self.mcp_servers });
                 self.call("session/load", params, Call::Open { loaded: Some(id), fork_of: None });
@@ -1171,6 +1311,16 @@ impl Bridge {
             let _ = fs::copy(self.mirror_dir.join(format!("{parent}.jsonl")), self.mirror_dir.join(format!("{id}.jsonl")));
         }
         self.session = Some(id.clone());
+        // Hermes now holds this process's spec for the session: the next process reuses its token.
+        if let Some(token) = crate::mcp::acp_token(&self.open_servers).filter(|_| valid_session_id(&id)) {
+            let _ = fs::create_dir_all(&self.mirror_dir).and_then(|_| crate::mcp::write_private(&token_path(&self.mirror_dir, &id), token.as_bytes()));
+        }
+        if let Some(replay) = self.catch_up.take() {
+            self.show_missed(replay);
+        }
+        if self.open_servers.as_array().is_some_and(|s| s.is_empty()) && self.mcp_servers.as_array().is_some_and(|s| !s.is_empty()) {
+            self.note(ATTACHED_WITHOUT_TOOLS);
+        }
         let models = &result["models"];
         self.models = models["availableModels"].as_array().cloned().unwrap_or_default();
         self.model = models["currentModelId"].as_str().unwrap_or_default().to_owned();
@@ -1324,6 +1474,9 @@ impl Bridge {
             return;
         }
         if self.loading {
+            if let Some(replay) = self.catch_up.as_mut().filter(|_| self.session.as_deref().is_none_or(|s| s == session)) {
+                replay.push(u);
+            }
             // HQ draws the history from its own copy, but the todo list lives on in Hermes.
             if kind == "tool_call" && merge_todo_call(&mut self.todos, u) {
                 self.todos_known |= u["rawInput"]["merge"].as_bool() != Some(true);
@@ -1635,6 +1788,70 @@ impl Bridge {
         self.call("session/prompt", prompt.clone(), Call::Prompt { started, prompt, retried: false, tries });
     }
 
+    /// A line of HQ's own in the chat, kept in HQ's copy. Its id marks it as HQ's (`mirror_replies`).
+    fn note(&mut self, text: &str) {
+        self.flush();
+        self.reply_seq += 1;
+        self.assistant(format!("{NOTE_ID}{}", self.reply_seq), json!([{ "type": "text", "text": text }]));
+    }
+
+    /// Reattaches after the next wait in `REATTACH_WAITS`, or gives up once they are spent.
+    fn schedule_reattach(&mut self) {
+        if let Some(wait) = REATTACH_WAITS.get(self.reattach_tries) {
+            self.reattach_at = Some(Instant::now() + *wait);
+        }
+    }
+
+    /// Loads the cell's own session again, which makes `hermes acp` dial its gateway (starting it if
+    /// it died) and subscribe to the session afresh, so a turn still running there streams on here.
+    fn reattach(&mut self) {
+        self.reattach_at = None;
+        let Some(id) = self.session.clone() else { return };
+        // Hermes is already talking about this session again: the link is back.
+        if self.in_turn || self.own_turn.is_some() {
+            self.reattach_tries = 0;
+            return self.release();
+        }
+        self.reattaching = true;
+        self.loading = true;
+        self.catch_up = Some(Replay::default());
+        let params = json!({ "sessionId": id, "cwd": self.opts.cwd, "mcpServers": self.open_servers });
+        self.call("session/load", params, Call::Reattach);
+    }
+
+    fn reattached(&mut self, result: &Value) {
+        self.loading = false;
+        self.reattaching = false;
+        self.reattach_tries = 0;
+        let replay = self.catch_up.take();
+        if result.as_object().is_none_or(|r| r.is_empty()) {
+            let id = self.session.clone().unwrap_or_default();
+            self.note(&format!("HQ could not reconnect: Hermes has no session {id} any more (it may have been deleted)."));
+        } else {
+            if let Some(replay) = replay {
+                self.show_missed(replay);
+            }
+            self.note(REATTACHED);
+        }
+        self.release();
+    }
+
+    /// Shows the reply a load's history replay ends with when HQ's copy of the conversation does not
+    /// have it: the turn ended while no cell of HQ's was attached to the session. Only a finished
+    /// reply (the history ends in text, not in a tool call) counts, and it is shown once: shown, it
+    /// is in HQ's copy too.
+    fn show_missed(&mut self, replay: Replay) {
+        let Some(text) = replay.final_reply() else { return };
+        let Some(id) = self.session.clone().filter(|id| valid_session_id(id)) else { return };
+        let seen = mirror_replies(&self.mirror_dir.join(format!("{id}.jsonl")));
+        if seen.iter().any(|t| reply_seen(&text, t)) {
+            return;
+        }
+        self.note(CAUGHT_UP);
+        self.reply_seq += 1;
+        self.assistant(format!("hermes-caught-up-{}", self.reply_seq), json!([{ "type": "text", "text": text }]));
+    }
+
     fn turn_ended(&mut self, started: Instant, stop: &str, usage: &Value, error: Option<&str>) {
         self.flush();
         self.in_turn = false;
@@ -1698,7 +1915,7 @@ impl Bridge {
     /// Whether `release` would go ahead now: Hermes is idle as far as HQ knows, and no busy-refused
     /// change is waiting out `HELD_RETRY`.
     fn can_release(&self) -> bool {
-        !(self.in_turn || self.own_turn.is_some() || self.applying > 0 || self.held_retry.is_some_and(|at| at > Instant::now()) || self.session.is_none())
+        !(self.in_turn || self.own_turn.is_some() || self.applying > 0 || self.held_retry.is_some_and(|at| at > Instant::now()) || self.session.is_none() || self.reattaching || self.reattach_at.is_some())
     }
 
     /// Gives up on held changes Hermes has not answered within `HELD_ANSWER`, failing them in the
@@ -1784,7 +2001,11 @@ impl Bridge {
         }
         let prompt = json!({ "sessionId": self.session, "prompt": blocks });
         // Also behind a held model or mode change, which Hermes must take before the next turn.
-        if self.in_turn || self.applying > 0 || !self.held.is_empty() {
+        if self.in_turn || self.applying > 0 || !self.held.is_empty() || self.reattaching || self.reattach_at.is_some() {
+            // A reattach waiting out its backoff goes now: the user is here and wants the session.
+            if let Some(at) = self.reattach_at.as_mut() {
+                *at = Instant::now();
+            }
             self.prompts.push_back((prompt, content.clone()));
         } else {
             self.send_prompt(prompt, content.clone());
@@ -2757,11 +2978,16 @@ mod tests {
 
     /// `scripted`, also returning what the translator sends Hermes.
     fn scripted_seen() -> (Child, PipeWriter, mpsc::Sender<String>, mpsc::Receiver<Value>, mpsc::Receiver<Value>) {
+        scripted_seen_on(None, json!([]))
+    }
+
+    /// `scripted_seen` resuming `resume`, with these MCP servers for the session.
+    fn scripted_seen_on(resume: Option<&str>, mcp_servers: Value) -> (Child, PipeWriter, mpsc::Sender<String>, mpsc::Receiver<Value>, mpsc::Receiver<Value>) {
         let dir = std::env::temp_dir().join(format!("hq-hermes-seen-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let opts = SpawnOptions {
             cwd: dir.to_string_lossy().into_owned(),
-            resume: None,
+            resume: resume.map(str::to_owned),
             permission_mode: None,
             model: None,
             effort: None,
@@ -2793,7 +3019,7 @@ mod tests {
             }
         });
         let (hermes_out, hermes_in) = std::io::pipe().unwrap();
-        let (input, lines) = translate(child.stdin.take().unwrap(), hermes_out, dir, opts, json!([])).unwrap();
+        let (input, lines) = translate(child.stdin.take().unwrap(), hermes_out, dir, opts, mcp_servers).unwrap();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             for line in BufReader::new(lines).lines() {
@@ -2830,6 +3056,183 @@ mod tests {
 
     fn busy(id: &Value) -> Value {
         json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": "Internal error", "data": { "details": "session_busy" } } })
+    }
+
+    fn internal(id: &Value, details: &str) -> Value {
+        json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": "Internal error", "data": { "details": details } } })
+    }
+
+    fn says(text: &str) -> impl Fn(&Value) -> bool + '_ {
+        move |v| v["type"] == "assistant" && v.to_string().contains(text)
+    }
+
+    #[test]
+    fn a_dropped_gateway_link_reattaches_the_session_and_resends_nothing() {
+        let (mut child, mut hermes, input, rx, seen) = scripted_seen();
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 0, "result": {} }));
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 1, "result": { "sessionId": "gw-s1" } }));
+        let setup = sent_call(&seen, "session/set_mode");
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": setup["id"], "error": { "code": -32603, "message": "refused" } }));
+        std::thread::sleep(Duration::from_millis(100));
+        input.send(json!({ "type": "user", "message": { "role": "user", "content": "build it" } }).to_string()).unwrap();
+        let prompt = sent_call(&seen, "session/prompt");
+        hermes_says(&mut hermes, internal(&prompt["id"], "Gateway disconnected; turn outcome is unknown. Resume the printed session ID; do not resend the work."));
+        let result = next_matching(&rx, "the turn's result", |v| v["type"] == "result");
+        assert_eq!(result["is_error"], true, "{result}");
+        assert!(result.to_string().contains("lost its link to its gateway"), "{result}");
+        // A prompt sent now waits for the link, and brings the reattach forward.
+        input.send(json!({ "type": "user", "message": { "role": "user", "content": "and then this" } }).to_string()).unwrap();
+        let next = next_matching(&seen, "the reattach", |v| v["method"] == "session/load" || v["method"] == "session/prompt");
+        assert_eq!(next["method"], "session/load", "the prompt went before the reattach: {next}");
+        assert_eq!(next["params"]["sessionId"], "gw-s1");
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": next["id"], "result": { "modes": { "currentModeId": "default" } } }));
+        next_matching(&rx, "the reconnected note", says("Reconnected to Hermes"));
+        let queued = sent_call(&seen, "session/prompt");
+        let text = queued["params"]["prompt"].to_string();
+        assert!(text.contains("and then this") && !text.contains("build it"), "the lost prompt was sent again: {queued}");
+        drop(input);
+        drop(hermes);
+        let _ = child.kill();
+    }
+
+    #[test]
+    fn a_reattach_that_keeps_failing_retries_then_says_how_to_revive() {
+        let (mut child, mut hermes, input, rx, seen) = scripted_seen();
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 0, "result": {} }));
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 1, "result": { "sessionId": "gw-s2" } }));
+        let setup = sent_call(&seen, "session/set_mode");
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": setup["id"], "error": { "code": -32603, "message": "refused" } }));
+        std::thread::sleep(Duration::from_millis(100));
+        input.send(json!({ "type": "user", "message": { "role": "user", "content": "go" } }).to_string()).unwrap();
+        let prompt = sent_call(&seen, "session/prompt");
+        hermes_says(&mut hermes, internal(&prompt["id"], "Gateway disconnected"));
+        for _ in 0..REATTACH_WAITS.len() {
+            let load = sent_call(&seen, "session/load");
+            hermes_says(&mut hermes, internal(&load["id"], "gateway unreachable"));
+        }
+        let note = next_matching(&rx, "the give-up note", says("could not reconnect"));
+        assert!(note.to_string().contains("Revive session"), "{note}");
+        assert!(note.to_string().contains("gateway unreachable"), "the reason is hidden: {note}");
+        drop(input);
+        drop(hermes);
+        let _ = child.kill();
+    }
+
+    #[test]
+    fn reopening_a_session_busy_in_its_gateway_attaches_without_new_tools() {
+        let hq = json!([{ "name": "hq", "command": "hq-host", "args": [], "env": [{ "name": "HQ_MCP_TOKEN", "value": "a".repeat(64) }] }]);
+        let (mut child, mut hermes, input, rx, seen) = scripted_seen_on(Some("busy-s1"), hq.clone());
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 0, "result": {} }));
+        let first = sent_call(&seen, "session/load");
+        assert_eq!(first["params"]["mcpServers"], hq);
+        hermes_says(&mut hermes, busy(&first["id"]));
+        let again = sent_call(&seen, "session/load");
+        assert_eq!(again["params"]["sessionId"], "busy-s1");
+        assert_eq!(again["params"]["mcpServers"], json!([]), "{again}");
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": again["id"], "result": { "modes": { "currentModeId": "default" } } }));
+        next_matching(&rx, "the note about tools", says("without updating the session's HQ tools"));
+        drop(input);
+        drop(hermes);
+        let _ = child.kill();
+    }
+
+    #[test]
+    fn a_session_that_will_not_open_says_why_not_just_internal_error() {
+        let (mut child, mut hermes, input, rx, seen) = scripted_seen_on(Some("fail-s1"), json!([]));
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 0, "result": {} }));
+        let load = sent_call(&seen, "session/load");
+        hermes_says(&mut hermes, internal(&load["id"], "acp_mcp_policy_conflict: spec differs"));
+        let fatal = next_matching(&rx, "the failure", |v| v.to_string().contains("could not start the session"));
+        assert!(fatal.to_string().contains("acp_mcp_policy_conflict"), "{fatal}");
+        drop(input);
+        drop(hermes);
+        let _ = child.kill();
+    }
+
+    #[test]
+    fn a_reply_that_finished_while_detached_is_shown_once() {
+        let id = format!("missed-{}", std::process::id());
+        let dir = std::env::temp_dir().join(format!("hq-hermes-seen-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let _ = fs::remove_file(dir.join(format!("{id}.jsonl")));
+        let replay = |hermes: &mut PipeWriter, reply: &str| {
+            for (kind, text) in [("user_message_chunk", "run the tests"), ("agent_message_chunk", reply)] {
+                hermes_says(hermes, json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": id,
+                    "update": { "sessionUpdate": kind, "content": { "type": "text", "text": text } } } }));
+            }
+        };
+        let open = |reply: &str| {
+            let (mut child, mut hermes, input, rx, seen) = scripted_seen_on(Some(&id), json!([]));
+            hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 0, "result": {} }));
+            let load = sent_call(&seen, "session/load");
+            replay(&mut hermes, reply);
+            hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": load["id"], "result": { "modes": { "currentModeId": "default" } } }));
+            let init = sent_call(&seen, "session/set_mode"); // setup follows the open
+            hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": init["id"], "result": {} }));
+            std::thread::sleep(Duration::from_millis(300));
+            let lines: Vec<Value> = rx.try_iter().collect();
+            drop(input);
+            drop(hermes);
+            let _ = child.kill();
+            lines
+        };
+        let first = open("All 42 tests passed and the build is green.");
+        assert!(first.iter().any(says("Hermes finished this while HQ was not connected")), "{first:?}");
+        assert!(first.iter().any(says("All 42 tests passed")), "{first:?}");
+        // Shown once: it is in HQ's copy now.
+        let second = open("All 42 tests passed and the build is green.");
+        assert!(!second.iter().any(says("All 42 tests passed")), "{second:?}");
+        let _ = fs::remove_file(dir.join(format!("{id}.jsonl")));
+    }
+
+    #[test]
+    fn a_reply_counts_as_seen_whole_or_as_its_long_last_part() {
+        assert!(reply_seen("Done.", "Done."));
+        assert!(reply_seen("Looking now. Found it: the config was stale.", "Found it: the config was stale."));
+        assert!(!reply_seen("Not done. Done.", "Done."), "a short text must match whole");
+        assert!(!reply_seen("Something else entirely", "Found it: the config was stale."));
+    }
+
+    #[test]
+    fn only_a_history_ending_in_words_has_a_final_reply() {
+        let text = |kind: &str, t: &str| json!({ "sessionUpdate": kind, "content": { "type": "text", "text": t } });
+        let mut done = Replay::default();
+        done.push(&text("user_message_chunk", "hi"));
+        done.push(&text("agent_message_chunk", "Hello there"));
+        assert_eq!(done.final_reply().as_deref(), Some("Hello there"));
+        let mut asked = Replay::default();
+        asked.push(&text("user_message_chunk", "hi"));
+        assert_eq!(asked.final_reply(), None);
+        let mut working = Replay::default();
+        working.push(&text("agent_message_chunk", "Let me look"));
+        working.push(&json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "terminal", "kind": "execute", "rawInput": { "command": "ls" } }));
+        assert_eq!(working.final_reply(), None, "a turn still running has no final reply");
+    }
+
+    #[test]
+    fn mirror_replies_leave_out_hqs_own_notes() {
+        let path = std::env::temp_dir().join(format!("hq-hermes-mirror-replies-{}.jsonl", std::process::id()));
+        let line = |id: &str, text: &str| json!({ "type": "assistant", "message": { "id": id, "content": [{ "type": "text", "text": text }] } }).to_string();
+        fs::write(&path, [line("hermes-msg-1", "a reply"), line("hermes-note-1", "a note"), "not json".into(), line("hermes-msg-2", "another")].join("\n")).unwrap();
+        assert_eq!(mirror_replies(&path), vec!["a reply".to_owned(), "another".to_owned()]);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn the_token_a_session_was_opened_with_is_kept_beside_its_copy() {
+        let dir = std::env::temp_dir().join(format!("hq-hermes-token-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let token = "b".repeat(64);
+        crate::mcp::write_private(&token_path(&dir, "tok-s1"), token.as_bytes()).unwrap();
+        let mut opts = SpawnOptions { cwd: String::new(), resume: Some("tok-s1".into()), permission_mode: None, model: None, effort: None, fork: false, auto_tasks: false, max_agents: None, api_key: false, mcp: true, cell_key: None };
+        assert_eq!(fs::read_to_string(token_path(&dir, "tok-s1")).unwrap(), token);
+        // A fork or a new session gets a token of its own.
+        opts.fork = true;
+        assert!(stored_grant(&dir, &opts).is_none());
+        opts.fork = false;
+        opts.resume = None;
+        assert!(stored_grant(&dir, &opts).is_none());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

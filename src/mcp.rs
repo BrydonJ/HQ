@@ -26,7 +26,7 @@ use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// What the tools appear under: `mcp__hq__spawn_session` and so on.
 pub const SERVER_NAME: &str = "hq";
@@ -140,6 +140,28 @@ impl Grant {
         let token = new_token();
         TOKENS.lock().unwrap().get_or_insert_with(HashMap::new).insert(token.clone(), None);
         Some(Grant { token, url, bound: false })
+    }
+
+    /// A grant for a token an earlier process of the same Hermes session was given (see
+    /// `hermes::stored_grant`), so the session's MCP spec is the one Hermes froze. None when the
+    /// server is not running, the token is not one HQ makes, or a live session still holds it: two
+    /// processes must not share one, and that one keeps working.
+    pub fn reuse(token: &str) -> Option<Grant> {
+        if !valid_token(token) {
+            return None;
+        }
+        let url = url()?;
+        let mut tokens = TOKENS.lock().unwrap();
+        let map = tokens.get_or_insert_with(HashMap::new);
+        if let Some(Some(id)) = map.get(token) {
+            // Ended but not yet released (its exit is on its way): the next spawn may take it.
+            let live = *id == OUTSIDE || APP.get().is_none_or(|app| app.state::<crate::session::Sessions>().tracks(*id));
+            if live {
+                return None;
+            }
+        }
+        map.insert(token.to_owned(), None);
+        Some(Grant { token: token.to_owned(), url, bound: false })
     }
 
     pub fn token(&self) -> &str {
@@ -282,6 +304,16 @@ pub fn reply(id: u64, text: String, is_error: bool) {
     if let Some(tx) = tx {
         let _ = tx.send(json!({ "content": [{ "type": "text", "text": text }], "isError": is_error }));
     }
+}
+
+/// Whether `token` has the shape `new_token` gives: 64 lowercase hex digits.
+pub(crate) fn valid_token(token: &str) -> bool {
+    token.len() == 64 && token.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The HQ token in an ACP `mcpServers` list (`Grant::acp_server`), if it holds HQ's server.
+pub(crate) fn acp_token(servers: &Value) -> Option<&str> {
+    servers.as_array()?.iter().filter(|s| s["name"] == SERVER_NAME).find_map(|s| s["env"].as_array()?.iter().find(|e| e["name"] == TOKEN_VAR)?["value"].as_str())
 }
 
 /// 256 bits for a session's token. `RandomState` is seeded from the OS's random source, and its
@@ -1273,6 +1305,23 @@ mod tests {
             headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             body: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_stored_token_is_found_and_checked() {
+        let token = new_token();
+        assert!(valid_token(&token));
+        assert!(!valid_token("not-a-token"));
+        assert!(!valid_token(&token.to_uppercase()));
+        let servers = json!([
+            { "name": "other", "env": [{ "name": TOKEN_VAR, "value": "x" }] },
+            { "name": SERVER_NAME, "command": "host", "env": [{ "name": "A", "value": "b" }, { "name": TOKEN_VAR, "value": token }] },
+        ]);
+        assert_eq!(acp_token(&servers), Some(token.as_str()));
+        assert_eq!(acp_token(&json!([])), None);
+        assert_eq!(acp_token(&json!([{ "name": "other", "env": [{ "name": TOKEN_VAR, "value": "x" }] }])), None);
+        // A malformed token from disk is never reused.
+        assert!(Grant::reuse("../../etc").is_none());
     }
 
     #[test]
