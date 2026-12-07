@@ -585,8 +585,8 @@ body:not(.fade-buttons):not(.hover-buttons) .cell.wm-on .cell-head:hover > .icon
 }
 .cell.wm-busy .wv-busy { display: block; }
 .cell.wrapping-up .wv-busy { color: var(--waiting); }
-/* Finished, and nothing is happening any more: the project's colour gives way to green and a tick replaces the loader. */
-.cell.wm-done .waiting-view, .cell.wm-done .cell-head { --proj: var(--done); }
+/* Finished, and nothing is happening any more: the waiting view turns green and a tick replaces the loader. The header keeps its project colour. */
+.cell.wm-done .waiting-view { --proj: var(--done); }
 .wv-check {
   display: none; position: relative; width: 64px; height: 64px; padding: 0; border: 0; border-radius: 50%;
   background: transparent; color: var(--done); cursor: pointer;
