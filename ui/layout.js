@@ -211,6 +211,28 @@ function placeRings(smooth) {
     ring.classList.add('on');
   });
   for (const ring of ringPool.slice(runs.length)) { ring.classList.remove('on', 'smooth'); ring.remove(); }
+  watchRings();
+}
+
+let ringWatch = null;
+let ringFrame = 0;
+
+/**
+ * Rings are measured in layout(), but the dock can change height without one (a header wraps to a
+ * second line, say), and the grid gives up or takes back that room: the cells move and a ring would
+ * stay where they were, across its neighbours. So a change in the dock's size places the rings
+ * again on the next frame. A glide or a drag in progress places them itself.
+ */
+function watchRings() {
+  if (ringWatch || typeof ResizeObserver !== 'function') return;
+  ringWatch = new ResizeObserver(() => {
+    if (ringFrame) return;
+    ringFrame = requestAnimationFrame(() => {
+      ringFrame = 0;
+      if (!flips.size && !cellDrag) placeRings(false);
+    });
+  });
+  ringWatch.observe(dock);
 }
 
 // ---------- the free layout ----------
