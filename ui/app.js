@@ -6481,10 +6481,6 @@ function menuCheck(on, name, desc, run, title) {
 function buildSessionMenu(menuEl, cell) {
   const check = menuCheck;
   menuEl.append(h('div', { class: 'menu-title', text: cell.displayTitle() || 'This session' }));
-  if (cell.canRevive()) {
-    menuEl.append(h('button', { class: 'menu-item', onclick: () => { closeMenu(); cell.revive(); } }, icon('debug-restart'),
-      h('span', { class: 'menu-main' }, h('span', { class: 'name', text: 'Revive session' }), h('span', { class: 'desc', text: 'Reconnect to Hermes; nothing is sent again' }))));
-  }
   if (cell.remoteOffered()) {
     menuEl.append(h('div', { class: 'menu-title', text: 'Remote Control' }));
     cell.buildRemoteMenu(menuEl);
@@ -6494,6 +6490,12 @@ function buildSessionMenu(menuEl, cell) {
     menuEl.append(h('div', { class: 'menu-title', text: 'Deputy' }),
       check(on, 'Answer prompts for me', on ? 'This session is your deputy' : "Other sessions' prompts come here after a minute", () => setDeputy(on ? null : cell),
         'This session answers the permissions, questions and plans that wait in your other sessions, once each, or leaves them for you. Works beside AFK. A session set to never go AFK is left to you.'));
+  }
+  // A broken Hermes cell: a new process on the same session (Cell.revive).
+  if (cell.canRevive()) {
+    menuEl.append(h('div', { class: 'menu-title', text: 'Hermes' }),
+      h('button', { class: 'menu-item', onclick: () => { closeMenu(); cell.revive(); } }, icon('debug-restart'),
+        h('span', { class: 'menu-main' }, h('span', { class: 'name', text: 'Revive session' }), h('span', { class: 'desc', text: 'Reconnect to Hermes; nothing is sent again' }))));
   }
 }
 
