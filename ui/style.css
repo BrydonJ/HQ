@@ -859,7 +859,9 @@ body:not(.fade-buttons):not(.hover-buttons) .cell.wm-on .cell-head:hover > .icon
  * under the prompts' cap and scrolls by itself. Long commands wrap instead of scrolling sideways.
  */
 .prompt pre { overflow-wrap: anywhere; }
-.prompts:has(> .prompt:only-child) { display: flex; flex-direction: column; overflow: hidden; }
+/* :where() keeps this at one class: :has() would count its argument and outrank the rules that hide
+   the prompts (a collapsed cell, a minimized prompts area), and a lone card showed in the dock. */
+.prompts:where(:has(> .prompt:only-child)) { display: flex; flex-direction: column; overflow: hidden; }
 .prompts > .prompt:only-child { display: flex; flex-direction: column; min-height: 0; }
 .prompts > .prompt:only-child > * { flex: none; }
 .prompts > .prompt:only-child > pre, .prompts > .prompt:only-child > .preview { flex: 0 1 auto; min-height: 3.5em; max-height: 9em; }
