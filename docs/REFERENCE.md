@@ -465,6 +465,21 @@ left it. A Hermes cell has a **Hermes** tag in its header.
   Hermes' session list.
 - Restored cells draw their history from HQ's own copy of the conversation, kept in a
   `hermes` folder next to `board.json`, so they start nothing until you send a message.
+- **Reconnecting.** When `hermes acp` loses its link to Hermes' gateway mid-turn ("Gateway
+  disconnected"), HQ does not send the prompt again: the turn may still be running in the
+  gateway. HQ reopens the session after 2, 5, 15, 30, 60 and 120 seconds (a message you send
+  meanwhile waits, and makes it try at once), which also starts the gateway if it died, and
+  shows what the turn did. A reply that finished while no cell was attached is shown once, under
+  a note saying so.
+- **Revive session** (right-click the cell's header, or the Revive button on a Hermes error)
+  ends the cell's Hermes process and opens the same session in a new one. Nothing is sent
+  again, and a turn still running in the gateway carries on in the cell.
+- A session keeps the HQ tools token it was first opened with (a file beside HQ's copy of the
+  conversation), so reopening it no longer clashes with a turn still running in the gateway
+  ("Hermes could not start the session: Internal error"). If the session is busy and its tools
+  cannot be updated (after an HQ update, say), HQ attaches without them and says so; revive it
+  once that turn is over to get HQ's tools back. An error opening a session now shows Hermes'
+  own reason.
 - Once a Hermes cell has run, the Resume dialog also lists Hermes' sessions (it starts a
   short-lived Hermes to ask). Searching inside conversations covers Claude sessions only.
 - Not available in Hermes cells: Remote Control, the MCP menu (set up Hermes' MCP servers in

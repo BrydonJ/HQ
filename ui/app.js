@@ -2531,6 +2531,36 @@ class Cell {
     }
   }
 
+  /** Whether Revive can open this cell's Hermes session again. */
+  canRevive() {
+    return this.backend === 'hermes' && !!this.sessionId && !this.fork && !this.missing && !this.closing;
+  }
+
+  /**
+   * Hermes only: ends this cell's process and opens the same session in a new one, which reattaches to a turn the
+   * gateway is still running. Nothing is sent, so no work is done twice. Resolves to whether a process is running.
+   */
+  async revive() {
+    if (!this.canRevive() || this.reviving) return false;
+    this.reviving = true;
+    try {
+      if (!(await this.stopQuietly())) {
+        this.notice(`Could not revive: ${this.agent} did not stop. Try again.`, true);
+        return false;
+      }
+      this.notice('Reviving this Hermes session. Nothing is sent again.');
+      return await this.ensureProcess();
+    } finally {
+      this.reviving = false;
+    }
+  }
+
+  /** Puts a Revive button on a Hermes error note. */
+  offerRevive(note) {
+    if (!note || !this.canRevive()) return;
+    note.append(' ', h('button', { class: 'btn', text: 'Revive', onclick: () => this.revive() }));
+  }
+
   /** Ends the process without a word in the chat; resolves to whether it ended. */
   async stopQuietly() {
     if (this.proc == null) return true;
@@ -3111,7 +3141,10 @@ class Cell {
     for (const id of [...this.pending.keys()]) this.dropPrompt(id); // a finished turn has nothing left to approve
     if (m.is_error && m.subtype !== 'error_during_execution') {
       const detail = m.result || (m.errors && m.errors.join('\n')) || m.subtype;
-      if (!this.limitHit && !LIMIT_TEXT.test(String(detail))) this.notice(`Error: ${detail}`, true);
+      if (!this.limitHit && !LIMIT_TEXT.test(String(detail))) {
+        const note = this.notice(`Error: ${detail}`, true);
+        if (this.backend === 'hermes' && HERMES_BROKEN.test(String(detail))) this.offerRevive(note);
+      }
       if (this.backend === 'claude' && this.procOnApi && /invalid api key/i.test(String(detail))) {
         this.notice(`HQ's API key (${app.apiKeyHint}) was refused. Replace it in Settings > API key for API credits.`, true);
       } else if (this.backend === 'claude' && LOGIN_TEXT.test(String(detail)) && !this.quiet) checkClaudeSetup({ force: true });
@@ -3185,7 +3218,8 @@ class Cell {
       this.setStatus('idle');
     } else if (m.code !== 0 && m.code != null) {
       const tail = (m.stderr || []).slice(-8).join('\n');
-      this.notice(`${this.agent} exited with code ${m.code}${tail ? '\n' + tail : ''}`, true);
+      const note = this.notice(`${this.agent} exited with code ${m.code}${tail ? '\n' + tail : ''}`, true);
+      if (this.backend === 'hermes') this.offerRevive(note);
       if (lost) this.unsend(lost, true);
       this.setStatus('exited');
     } else {
@@ -4052,6 +4086,8 @@ function labelLimitApi(btn) {
 
 // Claude Code's synthetic reply when the plan's usage is out: "You've hit your session limit · resets 9:50pm (...)".
 const LIMIT_TEXT = /\bhit your (?:\w+ )?limit\b|\busage limit reached\b/i;
+/** A Hermes error that a new process on the same session can fix: Revive is offered beside it. */
+const HERMES_BROKEN = /gateway|could not start the session|could not reconnect|internal error|connection (?:lost|closed|reset)|broken pipe/i;
 
 /** The text of a usage-limit message, or null. Newer CLIs tag it with error 'rate_limit'; older ones only by its words. */
 function usageLimitText(m) {
@@ -6497,6 +6533,12 @@ function buildSessionMenu(menuEl, cell) {
     menuEl.append(h('div', { class: 'menu-title', text: 'Deputy' }),
       check(on, 'Answer prompts for me', on ? 'This session is your deputy' : "Other sessions' prompts come here after a minute", () => setDeputy(on ? null : cell),
         'This session answers the permissions, questions and plans that wait in your other sessions, once each, or leaves them for you. Works beside AFK. A session set to never go AFK is left to you.'));
+  }
+  // A broken Hermes cell: a new process on the same session (Cell.revive).
+  if (cell.canRevive()) {
+    menuEl.append(h('div', { class: 'menu-title', text: 'Hermes' }),
+      h('button', { class: 'menu-item', onclick: () => { closeMenu(); cell.revive(); } }, icon('debug-restart'),
+        h('span', { class: 'menu-main' }, h('span', { class: 'name', text: 'Revive session' }), h('span', { class: 'desc', text: 'Reconnect to Hermes; nothing is sent again' }))));
   }
 }
 
