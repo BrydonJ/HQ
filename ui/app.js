@@ -647,6 +647,7 @@ class Cell {
 
     this.input.addEventListener('keydown', e => {
       if (slashKeydown(this, e)) return;
+      if (wrapKeydown(this.input, e)) return;
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         this.submit();
@@ -674,7 +675,19 @@ class Cell {
     this.prompts.addEventListener('click', onLinkClick);
     this.prompts.addEventListener('click', onCodeCopyClick);
     this.prompts.addEventListener('click', e => onCodeActionClick(e, this));
-    for (const area of [this.msgs, this.prompts]) area.addEventListener('mouseup', e => autoCopySelection(e, area));
+    for (const area of [this.msgs, this.prompts]) {
+      area.addEventListener('mouseup', e => autoCopySelection(e, area));
+      // Ctrl+C: the same clean HTML as auto-copy, not the browser's copy with the dark theme's colours inlined.
+      area.addEventListener('copy', e => {
+        if (e.target.closest && e.target.closest('textarea, input')) return;
+        const sel = area.ownerDocument.getSelection(); // a pop-out's own selection when the cell is popped out
+        const html = selectionHtml(sel);
+        if (!html || !e.clipboardData) return;
+        e.preventDefault();
+        e.clipboardData.setData('text/plain', sel.toString());
+        e.clipboardData.setData('text/html', html);
+      });
+    }
   }
 
   append(node, parent) {
@@ -2535,6 +2548,36 @@ class Cell {
     }
   }
 
+  /** Whether Revive can open this cell's Hermes session again. */
+  canRevive() {
+    return this.backend === 'hermes' && !!this.sessionId && !this.fork && !this.missing && !this.closing;
+  }
+
+  /**
+   * Hermes only: ends this cell's process and opens the same session in a new one, which reattaches to a turn the
+   * gateway is still running. Nothing is sent, so no work is done twice. Resolves to whether a process is running.
+   */
+  async revive() {
+    if (!this.canRevive() || this.reviving) return false;
+    this.reviving = true;
+    try {
+      if (!(await this.stopQuietly())) {
+        this.notice(`Could not revive: ${this.agent} did not stop. Try again.`, true);
+        return false;
+      }
+      this.notice('Reviving this Hermes session. Nothing is sent again.');
+      return await this.ensureProcess();
+    } finally {
+      this.reviving = false;
+    }
+  }
+
+  /** Puts a Revive button on a Hermes error note. */
+  offerRevive(note) {
+    if (!note || !this.canRevive()) return;
+    note.append(' ', h('button', { class: 'btn', text: 'Revive', onclick: () => this.revive() }));
+  }
+
   /** Ends the process without a word in the chat; resolves to whether it ended. */
   async stopQuietly() {
     if (this.proc == null) return true;
@@ -2923,7 +2966,10 @@ class Cell {
     const copy = h('button', { class: 'msg-action', title: 'Copy this reply as Markdown' }, icon('copy'), 'Copy');
     copy.addEventListener('click', () => {
       const source = items.map(i => (i.querySelector('.md') || {})._src || '').filter(Boolean).join('\n\n');
-      copyText(source).then(() => { copy.lastChild.textContent = 'Copied'; setTimeout(() => { copy.lastChild.textContent = 'Copy'; }, 1500); });
+      // Markdown as plain text for editors and chats; the rendered reply as HTML for Teams and Office.
+      const box = document.createElement('div');
+      for (const i of items) { const md = i.querySelector('.md'); if (md) box.append(md.cloneNode(true)); }
+      copyText(source, cleanHtml(box)).then(() => { copy.lastChild.textContent = 'Copied'; setTimeout(() => { copy.lastChild.textContent = 'Copy'; }, 1500); });
     });
     items[items.length - 1].append(h('div', { class: 'reply-actions' }, copy));
   }
@@ -3111,7 +3157,10 @@ class Cell {
     for (const id of [...this.pending.keys()]) this.dropPrompt(id); // a finished turn has nothing left to approve
     if (m.is_error && m.subtype !== 'error_during_execution') {
       const detail = m.result || (m.errors && m.errors.join('\n')) || m.subtype;
-      if (!this.limitHit && !LIMIT_TEXT.test(String(detail))) this.notice(`Error: ${detail}`, true);
+      if (!this.limitHit && !LIMIT_TEXT.test(String(detail))) {
+        const note = this.notice(`Error: ${detail}`, true);
+        if (this.backend === 'hermes' && HERMES_BROKEN.test(String(detail))) this.offerRevive(note);
+      }
       if (this.backend === 'claude' && this.procOnApi && /invalid api key/i.test(String(detail))) {
         this.notice(`HQ's API key (${app.apiKeyHint}) was refused. Replace it in Settings > API key for API credits.`, true);
       } else if (this.backend === 'claude' && LOGIN_TEXT.test(String(detail)) && !this.quiet) checkClaudeSetup({ force: true });
@@ -3185,7 +3234,8 @@ class Cell {
       this.setStatus('idle');
     } else if (m.code !== 0 && m.code != null) {
       const tail = (m.stderr || []).slice(-8).join('\n');
-      this.notice(`${this.agent} exited with code ${m.code}${tail ? '\n' + tail : ''}`, true);
+      const note = this.notice(`${this.agent} exited with code ${m.code}${tail ? '\n' + tail : ''}`, true);
+      if (this.backend === 'hermes') this.offerRevive(note);
       if (lost) this.unsend(lost, true);
       this.setStatus('exited');
     } else {
@@ -4052,6 +4102,8 @@ function labelLimitApi(btn) {
 
 // Claude Code's synthetic reply when the plan's usage is out: "You've hit your session limit · resets 9:50pm (...)".
 const LIMIT_TEXT = /\bhit your (?:\w+ )?limit\b|\busage limit reached\b/i;
+/** A Hermes error that a new process on the same session can fix: Revive is offered beside it. */
+const HERMES_BROKEN = /gateway|could not start the session|could not reconnect|internal error|connection (?:lost|closed|reset)|broken pipe/i;
 
 /** The text of a usage-limit message, or null. Newer CLIs tag it with error 'rate_limit'; older ones only by its words. */
 function usageLimitText(m) {
@@ -4149,7 +4201,7 @@ function autoCopySelection(e, area) {
   const sel = area.ownerDocument.getSelection();
   const text = sel ? sel.toString() : '';
   if (!text.trim() || !area.contains(sel.anchorNode) || !area.contains(sel.focusNode)) return;
-  copyText(text, area.ownerDocument);
+  copyText(text, selectionHtml(sel), area.ownerDocument);
   if (!autoCopyTip) autoCopyTip = h('div', { class: 'copy-tip', text: 'Copied' });
   floatNear(autoCopyTip, area); // in the window the chat is in
   autoCopyTip.style.left = `${e.clientX + 12}px`;
@@ -4419,10 +4471,38 @@ function endsMidTurn(m) {
     || (b.type === 'text' && b.text && !b.text.startsWith('[Request interrupted') && !/^\s*<(command-|local-command-|system-reminder|task-notification|ide_)/.test(b.text)));
 }
 
-/** Copies through the window that has the focus (a pop-out's, when the copy came from one): the clipboard needs a focused page. */
-async function copyText(text, doc = focusedDoc()) {
+/** The selection as clean HTML for pasting into Teams, Outlook or Word: the tags carry the formatting
+ *  (bold, lists, links, code), but HQ's classes, inline styles and buttons are dropped so the dark
+ *  theme's colours do not come along. Empty when nothing is selected. */
+function selectionHtml(sel) {
+  if (!sel || !sel.rangeCount || sel.isCollapsed) return '';
+  const box = document.createElement('div');
+  for (let i = 0; i < sel.rangeCount; i++) box.append(sel.getRangeAt(i).cloneContents());
+  return cleanHtml(box);
+}
+
+function cleanHtml(box) {
+  box.querySelectorAll('button, svg, .codicon, .ln, .reply-actions, .msg-action, .copy-tip, script, style').forEach(n => n.remove());
+  for (const a of box.querySelectorAll('a[href]')) if (!/^(https?:|mailto:)/i.test(a.getAttribute('href'))) a.removeAttribute('href');
+  for (const n of box.querySelectorAll('*')) {
+    for (const a of [...n.attributes]) if (!(a.name === 'href' && n.tagName === 'A') && a.name !== 'colspan' && a.name !== 'rowspan') n.removeAttribute(a.name);
+  }
+  return box.innerHTML.trim();
+}
+
+/** Puts text on the clipboard; with `html`, also a rich copy that Teams and Office paste with formatting.
+ *  Copies through the window that has the focus (a pop-out's, when the copy came from one): the clipboard needs a focused page. */
+async function copyText(text, html, doc = focusedDoc()) {
+  const win = doc.defaultView || window, nav = win.navigator;
   try {
-    await (doc.defaultView || window).navigator.clipboard.writeText(text);
+    if (html && win.ClipboardItem) {
+      await nav.clipboard.write([new win.ClipboardItem({
+        'text/plain': new Blob([text], { type: 'text/plain' }),
+        'text/html': new Blob([html], { type: 'text/html' }),
+      })]);
+      return;
+    }
+    await nav.clipboard.writeText(text);
   } catch {
     const area = h('textarea', { style: 'position:fixed;opacity:0' });
     area.value = text;
@@ -6488,6 +6568,12 @@ function buildSessionMenu(menuEl, cell) {
     menuEl.append(h('div', { class: 'menu-title', text: 'Deputy' }),
       check(on, 'Answer prompts for me', on ? 'This session is your deputy' : "Other sessions' prompts come here after a minute", () => setDeputy(on ? null : cell),
         'This session answers the permissions, questions and plans that wait in your other sessions, once each, or leaves them for you. Works beside AFK. A session set to never go AFK is left to you.'));
+  }
+  // A broken Hermes cell: a new process on the same session (Cell.revive).
+  if (cell.canRevive()) {
+    menuEl.append(h('div', { class: 'menu-title', text: 'Hermes' }),
+      h('button', { class: 'menu-item', onclick: () => { closeMenu(); cell.revive(); } }, icon('debug-restart'),
+        h('span', { class: 'menu-main' }, h('span', { class: 'name', text: 'Revive session' }), h('span', { class: 'desc', text: 'Reconnect to Hermes; nothing is sent again' }))));
   }
 }
 

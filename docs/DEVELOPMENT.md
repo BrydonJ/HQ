@@ -165,7 +165,8 @@ ui/popout.js     pop-outs: a session torn out into a window of its own (the cell
                  into it; its process, channel and state stay on the main page), and back
 src/popout.rs    opens a pop-out's window for the page's window.open, refuses any other
 ui/render.js     markdown (raw HTML escaped, http(s) links only; incremental while streaming),
-                 tool rows, line diffs, images, project colors
+                 tool rows, line diffs, images, project colors, code in your own messages
+ui/compose.js    the composer's typing helpers: a quote or bracket typed over a selection wraps it
 ui/style.css     slate and pastel look, and a light theme
 release.ps1      builds, signs and publishes a release
 .github/workflows/release.yml  the same release, built and published on GitHub
