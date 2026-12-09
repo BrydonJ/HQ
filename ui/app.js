@@ -666,7 +666,19 @@ class Cell {
     this.prompts.addEventListener('click', onLinkClick);
     this.prompts.addEventListener('click', onCodeCopyClick);
     this.prompts.addEventListener('click', e => onCodeActionClick(e, this));
-    for (const area of [this.msgs, this.prompts]) area.addEventListener('mouseup', e => autoCopySelection(e, area));
+    for (const area of [this.msgs, this.prompts]) {
+      area.addEventListener('mouseup', e => autoCopySelection(e, area));
+      // Ctrl+C: the same clean HTML as auto-copy, not the browser's copy with the dark theme's colours inlined.
+      area.addEventListener('copy', e => {
+        if (e.target.closest && e.target.closest('textarea, input')) return;
+        const sel = window.getSelection();
+        const html = selectionHtml(sel);
+        if (!html || !e.clipboardData) return;
+        e.preventDefault();
+        e.clipboardData.setData('text/plain', sel.toString());
+        e.clipboardData.setData('text/html', html);
+      });
+    }
   }
 
   append(node, parent) {
@@ -2907,7 +2919,10 @@ class Cell {
     const copy = h('button', { class: 'msg-action', title: 'Copy this reply as Markdown' }, icon('copy'), 'Copy');
     copy.addEventListener('click', () => {
       const source = items.map(i => (i.querySelector('.md') || {})._src || '').filter(Boolean).join('\n\n');
-      copyText(source).then(() => { copy.lastChild.textContent = 'Copied'; setTimeout(() => { copy.lastChild.textContent = 'Copy'; }, 1500); });
+      // Markdown as plain text for editors and chats; the rendered reply as HTML for Teams and Office.
+      const box = document.createElement('div');
+      for (const i of items) { const md = i.querySelector('.md'); if (md) box.append(md.cloneNode(true)); }
+      copyText(source, cleanHtml(box)).then(() => { copy.lastChild.textContent = 'Copied'; setTimeout(() => { copy.lastChild.textContent = 'Copy'; }, 1500); });
     });
     items[items.length - 1].append(h('div', { class: 'reply-actions' }, copy));
   }
@@ -4133,7 +4148,7 @@ function autoCopySelection(e, area) {
   const sel = window.getSelection();
   const text = sel ? sel.toString() : '';
   if (!text.trim() || !area.contains(sel.anchorNode) || !area.contains(sel.focusNode)) return;
-  copyText(text);
+  copyText(text, selectionHtml(sel));
   if (!autoCopyTip) autoCopyTip = document.body.appendChild(h('div', { class: 'copy-tip', text: 'Copied' }));
   autoCopyTip.style.left = `${e.clientX + 12}px`;
   autoCopyTip.style.top = `${e.clientY - 26}px`;
@@ -4400,8 +4415,35 @@ function endsMidTurn(m) {
     || (b.type === 'text' && b.text && !b.text.startsWith('[Request interrupted') && !/^\s*<(command-|local-command-|system-reminder|task-notification|ide_)/.test(b.text)));
 }
 
-async function copyText(text) {
+/** The selection as clean HTML for pasting into Teams, Outlook or Word: the tags carry the formatting
+ *  (bold, lists, links, code), but HQ's classes, inline styles and buttons are dropped so the dark
+ *  theme's colours do not come along. Empty when nothing is selected. */
+function selectionHtml(sel) {
+  if (!sel || !sel.rangeCount || sel.isCollapsed) return '';
+  const box = document.createElement('div');
+  for (let i = 0; i < sel.rangeCount; i++) box.append(sel.getRangeAt(i).cloneContents());
+  return cleanHtml(box);
+}
+
+function cleanHtml(box) {
+  box.querySelectorAll('button, svg, .codicon, .ln, .reply-actions, .msg-action, .copy-tip, script, style').forEach(n => n.remove());
+  for (const a of box.querySelectorAll('a[href]')) if (!/^(https?:|mailto:)/i.test(a.getAttribute('href'))) a.removeAttribute('href');
+  for (const n of box.querySelectorAll('*')) {
+    for (const a of [...n.attributes]) if (!(a.name === 'href' && n.tagName === 'A') && a.name !== 'colspan' && a.name !== 'rowspan') n.removeAttribute(a.name);
+  }
+  return box.innerHTML.trim();
+}
+
+/** Puts text on the clipboard; with `html`, also a rich copy that Teams and Office paste with formatting. */
+async function copyText(text, html) {
   try {
+    if (html && window.ClipboardItem) {
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/plain': new Blob([text], { type: 'text/plain' }),
+        'text/html': new Blob([html], { type: 'text/html' }),
+      })]);
+      return;
+    }
     await navigator.clipboard.writeText(text);
   } catch {
     const area = h('textarea', { style: 'position:fixed;opacity:0' });
