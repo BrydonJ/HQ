@@ -162,7 +162,8 @@ ui/layout.js     the board: free layout, By project lanes, orchestrator columns,
                  moving and resizing cells, groups, the glide between layouts
 ui/tiles.js      the free layout's geometry: placing, resizing and freeing cells on a snap grid
 ui/render.js     markdown (raw HTML escaped, http(s) links only; incremental while streaming),
-                 tool rows, line diffs, images, project colors
+                 tool rows, line diffs, images, project colors, code in your own messages
+ui/compose.js    the composer's typing helpers: a quote or bracket typed over a selection wraps it
 ui/style.css     slate and pastel look, and a light theme
 release.ps1      builds, signs and publishes a release
 .github/workflows/release.yml  the same release, built and published on GitHub
