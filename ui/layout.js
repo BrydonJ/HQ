@@ -96,9 +96,9 @@ function layout(animate = true) {
   const active = document.activeElement;
 
   // Collapsed cells sit in the dock as bare headers, or in the tray of the open session that
-  // started them; the grid lays out the rest.
-  const shown = app.cells.filter(c => !c.collapsed);
-  const docked = app.cells.filter(c => c.collapsed);
+  // started them; the grid lays out the rest. A popped-out cell is in a window of its own (popout.js).
+  const shown = app.cells.filter(c => !c.collapsed && !c.win);
+  const docked = app.cells.filter(c => c.collapsed && !c.win);
   const trayOf = c => { const p = c.parentCell(); return p && !p.collapsed ? p : null; };
   for (const c of docked) c.el.style.flexGrow = ''; // the dock sizes its headers itself
   setKids(dock, docked.filter(c => !trayOf(c)).map(c => c.el));
@@ -107,7 +107,8 @@ function layout(animate = true) {
   for (const c of docked) if (trayOf(c) && c.el.isConnected) c.el.remove();
   for (const c of app.cells) c.placePrompts(c.collapsed && !!trayOf(c));
   for (const p of app.cells) setKids(p.trayList, docked.filter(c => trayOf(c) === p).map(c => c.trayRow()));
-  grid.classList.toggle('all-collapsed', !shown.length && app.cells.length > 0);
+  grid.classList.toggle('all-collapsed', !shown.length && docked.length > 0);
+  grid.classList.toggle('all-popped', !shown.length && !docked.length && app.cells.length > 0);
   grid.classList.toggle('maximized', !!app.maximized);
 
   // Preserve scroll positions: re-parenting a scroller can reset it.
@@ -179,6 +180,7 @@ function placeRings(smooth) {
   const runs = [];
   let run = null;
   for (const c of app.maximized ? [] : app.cells) { // a maximized cell stands alone
+    if (c.win) { run = null; continue; } // in a window of its own
     const r = cellDrag && c === cellDrag.cell ? cellDrag.slot : c.el.getBoundingClientRect();
     if (!c.group || !r.width || !r.height) { run = null; continue; }
     const p = run && run.last;
@@ -525,7 +527,7 @@ function asGrows(weights) {
 function measureCells() {
   const at = new Map();
   for (const c of app.cells) {
-    if (cellDrag && c === cellDrag.cell) continue;
+    if ((cellDrag && c === cellDrag.cell) || c.win) continue;
     const r = c.el.getBoundingClientRect();
     if (r.width && r.height) at.set(c.el, { r, docked: c.collapsed });
   }
@@ -541,7 +543,7 @@ function stopFlips() {
 function glide(before) {
   stopFlips(); // the new places are read without the old animations' offsets
   for (const c of app.cells) {
-    if (cellDrag && c === cellDrag.cell) continue;
+    if ((cellDrag && c === cellDrag.cell) || c.win) continue;
     const el = c.el;
     const r = el.getBoundingClientRect();
     if (!r.width || !r.height) continue;
@@ -574,11 +576,15 @@ function play(el, frames, done) {
 
 // ---------- moving a cell by its header ----------
 
-/** A header press that moves past DRAG_START_PX picks the cell up; Esc puts it back. */
+/**
+ * A header press that moves past DRAG_START_PX picks the cell up; Esc puts it back. Let go outside
+ * HQ's window, the cell tears out into a window of its own there (popout.js).
+ */
 function wireCellDrag(cell) {
   const head = cell.el.querySelector('.cell-head');
   head.addEventListener('pointerdown', e => {
-    if (e.button !== 0 || cellDrag || app.maximized || e.target.closest('button, input, select, textarea, .cell-rename')) return;
+    // In a pop-out the OS title bar moves the window; the header does nothing.
+    if (e.button !== 0 || cellDrag || app.maximized || cell.win || e.target.closest('button, input, select, textarea, .cell-rename')) return;
     const id = e.pointerId;
     const start = { x: e.clientX, y: e.clientY };
     let frame = 0, last = null, lifted = false;
@@ -588,6 +594,8 @@ function wireCellDrag(cell) {
         if (Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < DRAG_START_PX) return;
         if (!liftCell(cell, start)) { stopMoving(); off(); return; }
         lifted = true;
+        // Keeps the moves coming once the pointer leaves the window, to see where it is let go.
+        try { head.setPointerCapture(id); } catch { /* the press already ended */ }
       }
       last = ev;
       if (!frame) frame = requestAnimationFrame(() => { frame = 0; if (cellDrag && cellDrag.cell === cell && last) dragCellTo(last.clientX, last.clientY); });
@@ -596,7 +604,15 @@ function wireCellDrag(cell) {
       if (ev.pointerId !== id) return;
       stopMoving();
       off();
-      if (cellDrag && cellDrag.cell === cell) dropCell(ev.type === 'pointercancel');
+      const d = cellDrag && cellDrag.cell === cell ? cellDrag : null;
+      if (d && ev.type === 'pointerup' && outsideView(ev.clientX, ev.clientY, window.innerWidth, window.innerHeight)) {
+        const at = tearRect({
+          sx: ev.screenX, sy: ev.screenY, fx: d.fx, gy: d.gy, width: d.size.w, height: d.size.h,
+          avail: { w: screen.availWidth, h: screen.availHeight },
+        });
+        dropCell(true);
+        popOut(cell, at);
+      } else if (d) dropCell(ev.type === 'pointercancel');
       // The release that ends a drag (or follows an Esc) must not also click: rename, expand, open the colour menu.
       if (lifted) swallowNextClick();
     };
@@ -624,13 +640,14 @@ function wireCellDrag(cell) {
 }
 
 function liftCell(cell, start) {
-  if (cell.renaming || app.cells.length < 2) return false;
+  if (cell.renaming) return false;
   const running = flips.get(cell.el);
   if (running) running.cancel();
   const r = cell.el.getBoundingClientRect();
   cellDrag = {
     cell, x: start.x, y: start.y, skip: null, slot: r,
     fx: (start.x - r.left) / r.width, fy: (start.y - r.top) / r.height, // where the header was grabbed, as a share of the cell
+    gy: start.y - r.top, size: { w: r.width, h: r.height }, // and in pixels, with the cell's size: a tear-out opens at that size
     order: app.cells.slice(), orchs: new Map(app.cells.map(c => [c, c.orch])),
     rects: new Map(app.cells.map(c => [c, c.rect && { ...c.rect }])),
     // In the free layout a cell swaps with the one it is dropped on, or moves into empty space (`to`).
@@ -656,8 +673,22 @@ function dragCellTo(x, y) {
   d.x = x;
   d.y = y;
   if (!app.cells.includes(d.cell)) { dropCell(false); return; } // closed while held (an agent can close sessions)
+  // Outside the window it is torn out on release: nothing on the board moves for it.
+  const out = outsideView(x, y, window.innerWidth, window.innerHeight);
+  d.cell.el.classList.toggle('tearing', out);
+  document.body.classList.toggle('cell-tearing', out);
+  if (out) {
+    d.dockAt = null;
+    const el = d.cell.el;
+    el.style.transform = '';
+    d.slot = el.getBoundingClientRect();
+    el.style.transform = `translate(${x - d.slot.left - d.fx * d.slot.width}px, ${y - d.slot.top - d.fy * d.slot.height}px)`;
+    d.dock = d.to = null;
+    placeSlot(d.slot, true);
+    return;
+  }
   const lanes = !d.cell.collapsed && grid.classList.contains('lanes');
-  const target = app.cells.find(c => c !== d.cell && c.collapsed === d.cell.collapsed && (!lanes || laneKey(c) === laneKey(d.cell))
+  const target = app.cells.find(c => c !== d.cell && !c.win && c.collapsed === d.cell.collapsed && (!lanes || laneKey(c) === laneKey(d.cell))
     && (!d.free || (c.rect && !c.orch)) && inside(c.el.getBoundingClientRect(), x, y));
   if (d.free) {
     // Nothing moves until the drop: the outline shows what will happen. Near a board edge the cell
@@ -799,7 +830,8 @@ function dropCell(cancel) {
   }
   cellDrag = null;
   el.style.transform = '';
-  document.body.classList.remove('cell-dragging');
+  el.classList.remove('tearing');
+  document.body.classList.remove('cell-dragging', 'cell-tearing');
   if (cancel || d.to || d.dock) layout();
   const slot = dropSlot;
   dropSlot = null;

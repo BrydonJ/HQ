@@ -303,7 +303,7 @@ class Cell {
   constructor({ cwd, sessionId = null, model = null, effort = null, title = '', aiTitle = false,
     customTitle = null, renamePending = false, detail, clean, progress = false, fork = false, collapsed = false,
     missing = false, remote = null, bridgeSessionId = null, draft = '', backend = 'claude', resumeAfterUpdate = false, resumeQueued = null, api = false, apiKey = false, afk = null, afkLog = null, launched = false, remoteOwn = false, busySend = null, oneSentence = false,
-    hqId = null, spawnedBy = null, lineage = null, drivenBy = null, deputyLeftIds = null, colorCwd = null, depth = 0, hosted = null, orch = false, group = null, flexW = 1, flexH = 1, rect = null, laneW = 1 }) {
+    hqId = null, spawnedBy = null, lineage = null, drivenBy = null, deputyLeftIds = null, colorCwd = null, depth = 0, hosted = null, orch = false, group = null, flexW = 1, flexH = 1, rect = null, laneW = 1, popout = null }) {
     this.cwd = cwd;
     // A session a session host kept running while HQ restarted: { id, startedMs }. reattach() connects to it.
     this.hosted = hosted;
@@ -370,6 +370,13 @@ class Cell {
     this.flexH = sanitizeWeight(flexH); // its share of the strip's height beside the orchestrator columns
     this.rect = collapsed ? null : sanitizeTile(rect); // its place in the free layout, on the grid of tiles.js (layout.js)
     this.laneW = sanitizeWeight(laneW); // its share of its project's lane in the By project view
+    // In a window of its own (popout.js): that window, its place on screen, and its place on the board to go back to.
+    this.win = null;
+    this.popRect = sanitizePopout(popout); // set from board.json: it was popped out when HQ closed, and opens there again
+    this.popReopen = !!this.popRect;
+    this.dockRect = null;
+    this.popFocus = false;
+    this.popScroll = null;
     this.savedScroll = null;       // [scrollTop, stickToBottom] from when the chat was collapsed
     this.expandedAt = 0;
     this.missing = !!missing;      // the folder was gone at startup: the cell stays, with its composer off
@@ -577,6 +584,7 @@ class Cell {
     const moreBtn = el.querySelector('.act-more');
     moreBtn.addEventListener('click', e => { e.stopPropagation(); openMenu(moreBtn, this, menuEl => buildMoreMenu(menuEl, this)); });
     el.querySelector('.act-max').addEventListener('click', () => toggleMaximize(this));
+    el.querySelector('.act-popout').addEventListener('click', () => togglePopout(this));
     this.orchBtn.addEventListener('click', () => toggleOrch(this));
     this.groupBtn.addEventListener('click', e => { e.stopPropagation(); openMenu(this.groupBtn, this, menuEl => buildGroupMenu(menuEl, this)); });
     wireCellDrag(this);
@@ -672,7 +680,7 @@ class Cell {
       // Ctrl+C: the same clean HTML as auto-copy, not the browser's copy with the dark theme's colours inlined.
       area.addEventListener('copy', e => {
         if (e.target.closest && e.target.closest('textarea, input')) return;
-        const sel = window.getSelection();
+        const sel = area.ownerDocument.getSelection(); // a pop-out's own selection when the cell is popped out
         const html = selectionHtml(sel);
         if (!html || !e.clipboardData) return;
         e.preventDefault();
@@ -688,10 +696,18 @@ class Cell {
     return node;
   }
 
+  /**
+   * The next animation frame of the window this cell is in: a popped-out cell draws in its own
+   * window's frames, which keep coming while HQ's window is minimized (popout.js).
+   */
+  frame(fn) {
+    return viewOf(this).requestAnimationFrame(fn);
+  }
+
   /** Reading scrollHeight forces a layout, so a burst of new items scrolls once, in the next frame. */
   scheduleScroll() {
     if (this.scrollFrame || !this.stickToBottom || this.chatHidden) return;
-    this.scrollFrame = requestAnimationFrame(() => {
+    this.scrollFrame = this.frame(() => {
       this.scrollFrame = 0;
       this.scroll();
     });
@@ -709,7 +725,7 @@ class Cell {
     const m = this.msgs;
     m.scrollTop = 1e9;
     if (frames <= 0) return;
-    requestAnimationFrame(() => {
+    this.frame(() => {
       if (!this.stickToBottom || this.chatHidden) return;
       const gap = m.scrollHeight - m.scrollTop - m.clientHeight;
       // Done once the bottom has held for a few frames in a row.
@@ -1242,7 +1258,7 @@ class Cell {
     // The waiting view counts idle-with-open-tasks as working (syncWaiting), so the CSS cannot tell busy from state-running alone: animate the loader and show the busy word on this.
     this.el.classList.toggle('wm-busy', this.wmView && !this.wmDone && (this.status === 'running' || this.bgTasks.length > 0 || this.hasOpenTasks()));
     if (this.replaying || this.progressFrame) return; // loadHistory draws it once the transcript is in
-    this.progressFrame = requestAnimationFrame(() => {
+    this.progressFrame = this.frame(() => {
       this.progressFrame = 0;
       this.drawProgress();
     });
@@ -1306,7 +1322,7 @@ class Cell {
     const said = asWaiting && this.lastSaid;
     const saidEl = said ? h('div', { class: `wv-said${this.lastSaidOpen ? ' open' : ''}${this.wmNews ? ' news' : ''}`,
       title: this.lastSaidOpen ? 'Click to shorten' : `${agent}'s latest message. Click to show all of it.`,
-      onclick: () => { if (!getSelection().toString()) { this.lastSaidOpen = !this.lastSaidOpen; this.wmNews = false; this.renderProgress(); } } },
+      onclick: e => { if (!e.currentTarget.ownerDocument.getSelection().toString()) { this.lastSaidOpen = !this.lastSaidOpen; this.wmNews = false; this.renderProgress(); } } },
     this.wmNews ? h('span', { class: 'wv-news', text: `${agent} replied · still working in the background` }) : null,
     h('span', { class: 'wv-said-text', text: said.text }), stamp(said.at)) : null;
 
@@ -2045,7 +2061,8 @@ class Cell {
 
   markUnread() {
     if (this.quiet) return;
-    const seen = document.hasFocus() && app.focused === this && !this.collapsed && !document.hidden;
+    const doc = this.el.ownerDocument; // a pop-out's own window, or HQ's
+    const seen = doc.hasFocus() && app.focused === this && !this.collapsed && !doc.hidden;
     if (!seen) {
       this.unread = true;
       invoke('request_attention').catch(() => {});
@@ -2635,9 +2652,8 @@ class Cell {
     if (menuState.cell === this) closeMenu();
     if (this.proc != null) invoke('kill_session', { id: this.proc });
     this.proc = null;
-    cancelAnimationFrame(this.renderTimer);
-    cancelAnimationFrame(this.scrollFrame);
-    cancelAnimationFrame(this.progressFrame);
+    const view = viewOf(this);
+    for (const k of ['renderTimer', 'scrollFrame', 'progressFrame']) view.cancelAnimationFrame(this[k]);
     clearTimeout(this.interruptTimer);
     clearTimeout(this.wmTimer);
   }
@@ -2757,7 +2773,7 @@ class Cell {
   /** At most one render per frame, and none while the cell is collapsed: it draws when shown again. */
   scheduleLiveRender() {
     if (this.renderTimer || this.chatHidden) return;
-    this.renderTimer = requestAnimationFrame(() => {
+    this.renderTimer = this.frame(() => {
       this.renderTimer = 0;
       if (!this.live || this.chatHidden) return;
       for (const b of this.live.blocks.values()) {
@@ -3316,7 +3332,7 @@ class Cell {
     if (min === this.promptsMin || (min && !this.pending.size)) return;
     this.promptsMin = min;
     this.syncPromptsBar();
-    if (min && this.prompts.contains(document.activeElement)) this.input.focus();
+    if (min && this.prompts.contains(this.el.ownerDocument.activeElement)) this.input.focus();
   }
 
   /** The bar's count and wording, and the area's class. The area resets to open once the last card is answered. */
@@ -4182,11 +4198,12 @@ let autoCopyTip = null;
 function autoCopySelection(e, area) {
   if (!app.settings.autoCopy || e.button !== 0) return;
   if (e.target.closest('textarea, input, select, button')) return;
-  const sel = window.getSelection();
+  const sel = area.ownerDocument.getSelection();
   const text = sel ? sel.toString() : '';
   if (!text.trim() || !area.contains(sel.anchorNode) || !area.contains(sel.focusNode)) return;
-  copyText(text, selectionHtml(sel));
-  if (!autoCopyTip) autoCopyTip = document.body.appendChild(h('div', { class: 'copy-tip', text: 'Copied' }));
+  copyText(text, selectionHtml(sel), area.ownerDocument);
+  if (!autoCopyTip) autoCopyTip = h('div', { class: 'copy-tip', text: 'Copied' });
+  floatNear(autoCopyTip, area); // in the window the chat is in
   autoCopyTip.style.left = `${e.clientX + 12}px`;
   autoCopyTip.style.top = `${e.clientY - 26}px`;
   autoCopyTip.classList.remove('show');
@@ -4204,6 +4221,7 @@ function onImageClick(e) {
   const img = e.target.closest('.bubble-images .thumb, .shared-image .thumb, .attachment img');
   if (!img || !/^(data|blob):/i.test(img.currentSrc || img.src || '')) return;
   lightboxImg.src = img.currentSrc || img.src;
+  floatNear(lightbox, img);
   lightbox.classList.remove('hidden');
 }
 
@@ -4213,7 +4231,7 @@ function closeLightbox() {
 }
 
 lightbox.addEventListener('click', closeLightbox);
-document.addEventListener('keydown', e => {
+onEveryDoc('keydown', e => {
   if (e.key === 'Escape' && !lightbox.classList.contains('hidden')) {
     e.preventDefault();
     e.stopImmediatePropagation(); // not an interrupt for Claude
@@ -4419,11 +4437,12 @@ function renderContextPop() {
   parts.push(h('div', { class: 'ctx-sep' }));
   parts.push(h('div', { class: 'ctx-hint', text: cell.compacting ? 'Compacting…' : cell.status === 'running' ? 'Wait for the turn to finish' : 'Click to compact · Shift+click to add instructions' }));
   ctxPop.replaceChildren(...parts);
+  const view = floatNear(ctxPop, cell.ctxBtn);
   const r = cell.ctxBtn.getBoundingClientRect();
   let top = r.top - ctxPop.offsetHeight - 6;
-  if (top < 8) top = Math.min(r.bottom + 6, window.innerHeight - ctxPop.offsetHeight - 8);
+  if (top < 8) top = Math.min(r.bottom + 6, view.innerHeight - ctxPop.offsetHeight - 8);
   ctxPop.style.top = `${top}px`;
-  ctxPop.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - ctxPop.offsetWidth - 8))}px`;
+  ctxPop.style.left = `${Math.max(8, Math.min(r.left, view.innerWidth - ctxPop.offsetWidth - 8))}px`;
 }
 
 function showContextPop(cell) {
@@ -4471,23 +4490,25 @@ function cleanHtml(box) {
   return box.innerHTML.trim();
 }
 
-/** Puts text on the clipboard; with `html`, also a rich copy that Teams and Office paste with formatting. */
-async function copyText(text, html) {
+/** Puts text on the clipboard; with `html`, also a rich copy that Teams and Office paste with formatting.
+ *  Copies through the window that has the focus (a pop-out's, when the copy came from one): the clipboard needs a focused page. */
+async function copyText(text, html, doc = focusedDoc()) {
+  const win = doc.defaultView || window, nav = win.navigator;
   try {
-    if (html && window.ClipboardItem) {
-      await navigator.clipboard.write([new ClipboardItem({
+    if (html && win.ClipboardItem) {
+      await nav.clipboard.write([new win.ClipboardItem({
         'text/plain': new Blob([text], { type: 'text/plain' }),
         'text/html': new Blob([html], { type: 'text/html' }),
       })]);
       return;
     }
-    await navigator.clipboard.writeText(text);
+    await nav.clipboard.writeText(text);
   } catch {
     const area = h('textarea', { style: 'position:fixed;opacity:0' });
     area.value = text;
-    document.body.append(area);
+    doc.body.append(area);
     area.select();
-    document.execCommand('copy');
+    doc.execCommand('copy');
     area.remove();
   }
 }
@@ -4509,7 +4530,7 @@ function notify(cell, body) {
 
 /** A finished turn while HQ is not the active window: the taskbar flashes, and a notification names the session and its reply. */
 function notifyTurnDone(cell, m) {
-  if (!app.settings.notify || document.hasFocus()) return;
+  if (!app.settings.notify || hqHasFocus()) return;
   const failed = m.is_error || m.subtype !== 'success';
   notify(cell, failed ? 'The turn stopped with an error.' : cell.lastReply || 'Finished.');
 }
@@ -4521,7 +4542,7 @@ function notifyTurnDone(cell, m) {
  */
 function notifyWaiting(cell, req, requestId, card) {
   playCue();
-  if (!app.settings.notify || document.hasFocus()) return;
+  if (!app.settings.notify || hqHasFocus()) return;
   if (IS_MAC && card?.notifyAnswers) {
     const id = `${++promptNotes.seq}`;
     promptNotes.map.set(id, { cell, requestId, card });
@@ -4662,13 +4683,14 @@ function renderSlash() {
     row.addEventListener('mousedown', e => { e.preventDefault(); slashComplete(cell, c); }); // mousedown: the textarea keeps its focus
     return row;
   }));
+  const view = floatNear(slashPop, cell.input);
   slashPop.classList.remove('hidden');
   const r = cell.input.getBoundingClientRect();
   slashPop.style.width = `${Math.min(420, Math.max(240, r.width))}px`;
   let top = r.top - slashPop.offsetHeight - 4;
-  if (top < 8) top = Math.min(r.bottom + 4, window.innerHeight - slashPop.offsetHeight - 8);
+  if (top < 8) top = Math.min(r.bottom + 4, view.innerHeight - slashPop.offsetHeight - 8);
   slashPop.style.top = `${top}px`;
-  slashPop.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - slashPop.offsetWidth - 8))}px`;
+  slashPop.style.left = `${Math.max(8, Math.min(r.left, view.innerWidth - slashPop.offsetWidth - 8))}px`;
   slashPop.querySelector('.active').scrollIntoView({ block: 'nearest' });
 }
 
@@ -4738,20 +4760,21 @@ function refreshMenu() {
 function positionMenu() {
   // A header button kept under "…" is display:none; its own menu (AFK, VS Code) opens at the "…" button.
   let anchor = menuState.anchor;
+  const view = floatNear(menu, anchor); // a pop-out's menus open in its own window
   const head = anchor.closest('.cell-head');
   if (!anchor.getClientRects().length && head) anchor = head.querySelector('.act-more') || anchor;
   const width = menu.offsetWidth;
   const height = menu.offsetHeight;
   if (menuState.point) {
     const { x, y } = menuState.point;
-    menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - width - 8))}px`;
-    menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - height - 8))}px`;
+    menu.style.left = `${Math.max(8, Math.min(x, view.innerWidth - width - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(y, view.innerHeight - height - 8))}px`;
     return;
   }
   const r = anchor.getBoundingClientRect();
-  const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
+  const left = Math.max(8, Math.min(r.left, view.innerWidth - width - 8));
   let top = r.top - height - 4;
-  if (top < 8) top = Math.max(8, Math.min(r.bottom + 4, window.innerHeight - height - 8));
+  if (top < 8) top = Math.max(8, Math.min(r.bottom + 4, view.innerHeight - height - 8));
   menu.style.left = `${left}px`;
   menu.style.top = `${top}px`;
 }
@@ -4761,7 +4784,7 @@ function closeMenu() {
   Object.assign(menuState, { anchor: null, cell: null, build: null, point: null });
 }
 
-document.addEventListener('mousedown', e => {
+onEveryDoc('mousedown', e => {
   if (menuState.anchor && !menu.contains(e.target) && !menuState.anchor.contains(e.target)) closeMenu();
 });
 
@@ -4947,6 +4970,7 @@ function closeCell(cell) {
   if (cell.backend === 'hermes') forgetCachedSessions('Hermes'); // so the resume list shows it
   else if (cell.backend === 'codex') forgetCachedSessions('Codex');
   if (peeked === cell) peeked = null;
+  forgetPopout(cell); // its window closes with it
   const i = app.cells.indexOf(cell);
   if (i >= 0) app.cells.splice(i, 1);
   cell.el.remove();
@@ -4954,7 +4978,7 @@ function closeCell(cell) {
   if (app.maximized === cell) app.maximized = null;
   if (app.focused === cell) {
     app.focused = null;
-    const open = app.cells.filter(c => !c.collapsed);
+    const open = app.cells.filter(c => !c.collapsed && !c.win);
     const next = open.find(c => app.cells.indexOf(c) >= i) || open.at(-1) || app.cells[Math.min(i, app.cells.length - 1)];
     if (next) focusCell(next, true);
   }
@@ -4988,6 +5012,7 @@ function focusCell(cell, focusInput) {
 
 /** Focuses a cell from the sessions list, brings it into view if another is maximized, and flashes it. */
 function revealCell(cell) {
+  if (cell.win) { focusPopout(cell); return; } // in a window of its own: that window comes to the front
   if (cell.collapsed) cell.setCollapsed(false);
   if (app.maximized && app.maximized !== cell) {
     app.maximized = cell;
@@ -5002,6 +5027,7 @@ function revealCell(cell) {
 }
 
 function toggleMaximize(cell) {
+  if (cell.win) return; // a pop-out is maximized as a window
   if (cell.collapsed) cell.setCollapsed(false);
   app.maximized = app.maximized === cell ? null : cell;
   layout();
@@ -5010,11 +5036,12 @@ function toggleMaximize(cell) {
 
 /** Collapsing the focused cell hands focus to the nearest open one, so keys never act on a hidden chat. */
 function collapseCell(cell, on) {
+  if (cell.win) return; // a pop-out is minimized as a window
   cell.setCollapsed(on);
   if (!on) { focusCell(cell, true); return; }
   if (app.focused !== cell) return;
   const i = app.cells.indexOf(cell);
-  const open = app.cells.filter(c => !c.collapsed);
+  const open = app.cells.filter(c => !c.collapsed && !c.win);
   const next = open.find(c => app.cells.indexOf(c) > i) || open.at(-1);
   if (next) focusCell(next, true);
 }
@@ -6300,14 +6327,14 @@ const CUSTOM_COLORS = [['--accent', 'Accent'], ['--link', 'Links'], ['--claude',
   ['--hl-keyword', 'Code: keywords'], ['--hl-string', 'Code: strings'], ['--hl-function', 'Code: functions'], ['--hl-comment', 'Code: comments']];
 // The cell header's buttons that can be hidden: [class, label].
 const HEAD_BUTTONS = [['act-afk', 'AFK'], ['act-handoff', 'Handoff'], ['act-detail', 'Detail level'], ['act-progress', 'Progress'], ['act-waiting', 'Waiting mode'], ['act-code', 'VS Code'],
-  ['act-terminal', 'Terminal'], ['act-reveal', FILE_MANAGER], ['act-group', 'Group'], ['act-orch', 'Orchestrator column'], ['act-collapse', 'Collapse'], ['act-max', 'Maximize'], ['act-close', 'Close']];
+  ['act-terminal', 'Terminal'], ['act-reveal', FILE_MANAGER], ['act-group', 'Group'], ['act-orch', 'Orchestrator column'], ['act-popout', 'Pop out'], ['act-collapse', 'Collapse'], ['act-max', 'Maximize'], ['act-close', 'Close']];
 const DEFAULT_PINNED = ['act-detail', 'act-waiting', 'act-progress', 'act-orch', 'act-collapse', 'act-close'];
 // Pinned once on boards saved before they were pinned by default; unpinning one afterwards sticks.
 const ALWAYS_PINNED_ONCE = ['act-detail', 'act-waiting'];
 /** Buttons a collapsed cell hides (style.css, .cell.collapsed); its "…" menu leaves them out too. */
 const COLLAPSED_HIDES = ['act-detail', 'act-handoff', 'act-progress', 'act-waiting', 'act-code', 'act-reveal', 'act-orch', 'act-max'];
 /** The header's window buttons: "…" sits just before the first of them. */
-const WINDOW_BUTTONS = ['act-collapse', 'act-max', 'act-close'];
+const WINDOW_BUTTONS = ['act-popout', 'act-collapse', 'act-max', 'act-close'];
 const HEX = /^#[0-9a-f]{6}$/i;
 const DEFAULT_MAX_AGENTS = 2;
 const MAX_AGENTS_CAP = 50;
@@ -6402,6 +6429,7 @@ function applyAppearance() {
   document.body.classList.toggle('fade-buttons', buttonReveal === 'near');
   document.body.classList.toggle('hover-buttons', buttonReveal === 'hover');
   if (buttonReveal !== 'near') clearButtonFade();
+  syncPopoutLook();
   renderUsage();
 }
 lightQuery.addEventListener('change', () => { if (app.settings.theme === 'auto') { applyAppearance(); if (!settingsPanel.classList.contains('hidden')) renderSettings(); } });
@@ -6466,7 +6494,9 @@ function wireButtonDrag(head) {
 function buildMoreMenu(menuEl, cell) {
   const more = menuState.anchor;
   const { pinnedButtons, buttonOrder } = app.settings;
-  const items = buttonOrder.filter(b => !pinnedButtons.includes(b) && !(cell.collapsed && COLLAPSED_HIDES.includes(b))).map(b => {
+  // A pop-out shows its own pop-out button always (style.css) and has no board buttons (POPOUT_HIDES).
+  const left = b => (cell.collapsed && COLLAPSED_HIDES.includes(b)) || (cell.win && (b === 'act-popout' || POPOUT_HIDES.includes(b)));
+  const items = buttonOrder.filter(b => !pinnedButtons.includes(b) && !left(b)).map(b => {
     const btn = cell.el.querySelector(`.cell-head > .${b}`);
     const label = (HEAD_BUTTONS.find(([k]) => k === b) || [])[1] || b;
     const confirm = btn.classList.contains('confirm'); // Close on a busy cell asks for a second click
@@ -6524,6 +6554,11 @@ function menuCheck(on, name, desc, run, title) {
 function buildSessionMenu(menuEl, cell) {
   const check = menuCheck;
   menuEl.append(h('div', { class: 'menu-title', text: cell.displayTitle() || 'This session' }));
+  // A window of its own, as dragging the header out of HQ's window does (popout.js).
+  menuEl.append(h('button', { class: 'menu-item', onclick: () => { closeMenu(); togglePopout(cell); } },
+    icon(cell.win ? 'screen-normal' : 'link-external'), h('span', { class: 'menu-main' },
+      h('span', { class: 'name', text: cell.win ? "Put back in HQ's window" : 'Pop out into its own window' }),
+      h('span', { class: 'desc', text: cell.win ? 'Or close its window' : "Or drag its header out of HQ's window" }))));
   if (cell.remoteOffered()) {
     menuEl.append(h('div', { class: 'menu-title', text: 'Remote Control' }));
     cell.buildRemoteMenu(menuEl);
@@ -6945,7 +6980,7 @@ function checkForUpdate() {
  * input for a while. Cells come back from board.json and resume when next used.
  */
 function safeToRestart() {
-  if (Date.now() - updater.lastInput < (document.hasFocus() ? UPDATE_QUIET_FOCUSED_MS : UPDATE_QUIET_MS)) return false;
+  if (Date.now() - updater.lastInput < (hqHasFocus() ? UPDATE_QUIET_FOCUSED_MS : UPDATE_QUIET_MS)) return false;
   if (!picker.classList.contains('hidden') || !resumer.classList.contains('hidden') || menuState.anchor) return false;
   return sessionsIdle() && app.cells.every(c => !c.unread);
 }
@@ -7060,7 +7095,7 @@ checkUpdateBtn.addEventListener('click', async () => {
 });
 
 for (const type of ['keydown', 'pointerdown', 'wheel']) {
-  document.addEventListener(type, () => { updater.lastInput = Date.now(); }, { capture: true, passive: true });
+  onEveryDoc(type, () => { updater.lastInput = Date.now(); }, { capture: true, passive: true }); // pop-outs count too
 }
 function autoCheckForUpdate() {
   if (app.settings.autoUpdate) checkForUpdate();
@@ -7078,7 +7113,7 @@ setInterval(() => {
 // without Shift) never reload. Dev builds read the UI from disk and keep Ctrl+R (not F5, too easy to
 // hit) to show edits. It listens on window in the capture phase so it runs before any other handler:
 // fields that stop their keys (rename, compact) used to let F5 through to the webview.
-window.addEventListener('keydown', e => {
+onEveryWindow('keydown', e => {
   const mod = IS_MAC ? e.metaKey : e.ctrlKey;
   if (e.key !== 'F5' && !(mod && (e.key === 'r' || e.key === 'R' || (e.code === 'KeyR' && !e.altKey)))) return; // code: R on any layout; AltGr (Ctrl+Alt) types
   e.preventDefault();
@@ -7086,8 +7121,10 @@ window.addEventListener('keydown', e => {
   if (build.liveUi && e.key !== 'F5' && !e.repeat) flushState().then(() => location.reload());
 }, true);
 
-document.addEventListener('keydown', e => {
-  const cell = app.focused;
+onEveryDoc('keydown', e => {
+  // In a pop-out, keys act on its own session; HQ's window leaves a popped-out one alone (popout.js).
+  const popped = popoutCellOf(e.target);
+  const cell = cellForKeys(e);
   const typing = e.target.matches?.('input, textarea, select'); // the target is document when nothing has focus
   // Cmd on a Mac (Ctrl+B, N, O there are text-field cursor keys), Ctrl elsewhere.
   const mod = IS_MAC ? e.metaKey : e.ctrlKey;
@@ -7102,6 +7139,8 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (mod && !e.shiftKey && !e.altKey) {
+    // HQ's panels open in HQ's window, so a pop-out leaves these keys to it.
+    if (popped && ['n', 'N', 'o', 'O', 'u', 'U', ',', 'b', 'B'].includes(e.key)) return;
     if (e.key === 'n' || e.key === 'N') { e.preventDefault(); openPicker(); return; }
     if (e.key === 'o' || e.key === 'O') { e.preventDefault(); openResumer(); return; }
     if (e.key === 'u' || e.key === 'U') { e.preventDefault(); tokensPanel.classList.contains('hidden') ? openTokens() : closeTokens(); return; }
@@ -7113,6 +7152,7 @@ document.addEventListener('keydown', e => {
       const target = app.cells[Number(e.key) - 1];
       if (target) {
         e.preventDefault();
+        if (target.win) { focusPopout(target); return; }
         if (target.collapsed) target.setCollapsed(false);
         if (app.maximized) { app.maximized = target; layout(); }
         focusCell(target, true);
@@ -7127,7 +7167,7 @@ document.addEventListener('keydown', e => {
     cell.startRename();
     return;
   }
-  if (e.key === 'Escape' && picker.classList.contains('hidden') && resumer.classList.contains('hidden') && (cell.status === 'running' || cell.pending.size)) {
+  if (e.key === 'Escape' && (popped || (picker.classList.contains('hidden') && resumer.classList.contains('hidden'))) && (cell.status === 'running' || cell.pending.size)) {
     e.preventDefault();
     cell.interrupt();
     return;
@@ -7148,8 +7188,8 @@ new ResizeObserver(() => {
 }).observe(board);
 
 // A file dropped outside a cell would otherwise make the webview navigate to it.
-document.addEventListener('dragover', e => e.preventDefault());
-document.addEventListener('drop', e => e.preventDefault());
+onEveryDoc('dragover', e => e.preventDefault());
+onEveryDoc('drop', e => e.preventDefault());
 
 // ======================================================================================
 // Persistence
@@ -7185,7 +7225,8 @@ function flushState() {
       group: c.group || undefined,
       flexW: c.flexW !== 1 ? c.flexW : undefined,
       flexH: c.flexH !== 1 ? c.flexH : undefined,
-      rect: c.rect && !c.collapsed ? c.rect : undefined,
+      rect: c.win ? c.dockRect || undefined : c.rect && !c.collapsed ? c.rect : undefined, // a pop-out keeps its place on the board
+      popout: c.win ? c.popRect || undefined : undefined, // and opens again there on the next start
       laneW: c.laneW !== 1 ? c.laneW : undefined,
       remote: c.remote === true ? true : undefined,
       bridgeSessionId: c.bridgeSessionId || undefined,
@@ -7440,6 +7481,9 @@ async function restore() {
   updateSummary();
   renderSidebar();
   for (const c of app.cells) if (!c.collapsed) autoGrow(c.input); // restored drafts, now that the cells are laid out
+  // Sessions that were in windows of their own go back into them. Where the webview opens no window
+  // (macOS can refuse one no click asked for), they stay on the board.
+  for (const c of app.cells) if (c.popReopen) { c.popReopen = false; popOut(c, c.popRect, { focus: false }); }
   restoring = false;
   syncAfk(); // an AFK that ended while HQ was closed lists what it did
   saveState(); // anything saved while the board was coming back (and drops the resume marks)

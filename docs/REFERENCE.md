@@ -243,6 +243,18 @@ Everything HQ does, in detail. New to HQ? Start with the [README](../README.md).
   - A reply that finishes while collapsed gets the green glow, even if the cell had focus.
   - Click the header to expand it. Ctrl+1…9, the sessions list and maximize expand it too.
   - Keys 1/2/3 and Esc never act on a collapsed cell, since its prompts are not on screen.
+- **Pop out:** drag a session's header out past the edge of HQ's window and let go, and the
+  session opens in a window of its own there, at the size it had. The rest of the board stays as
+  it was, with the session's space handed to a neighbour. **Pop out** in the header's "…" menu
+  (or the session's right-click menu) does the same without the drag.
+  - The session keeps running as it was: nothing restarts, and its draft, prompts and history stay.
+  - In the window, the pop-out button (or closing the window) puts it back on the board, in its
+    old place if that is still free.
+  - Keys in the window act on its session (Esc, 1/2/3, Ctrl+W, F2). Maximize, collapse, the
+    orchestrator column and groups are board things, so the window hides them.
+  - The sessions list and Ctrl+1…9 bring a popped-out session's window to the front.
+  - An open pop-out's place is saved; on the next start it opens there again (on a Mac it may
+    come back on the board instead, as macOS can refuse a window nothing was clicked for).
 - **Waiting mode:** the hourglass button in the cell header (pinned by default, and existing
   installs got it pinned once) hides the chat behind a waiting view that shows the task list
   and a loader. Turning it on while a session is idle but still has open tasks (or background
