@@ -219,6 +219,20 @@ const OWN_TURN_QUIET: Duration = if cfg!(test) { Duration::from_millis(300) } el
 /// waiting on the user. A long tool is silent too, so this only writes, never ends the turn.
 const TURN_NUDGE: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(60) };
 
+/// How long an open session with no turn of HQ's may go without a line from Hermes before HQ
+/// writes it a request that makes `hermes acp` check its gateway link (see `LINK_CHECK_OPTION`).
+/// When that link drops (a keepalive timeout on a loaded machine), `hermes acp` says nothing and
+/// reconnects only on the editor's next call that needs the gateway; `session/list`, the nudge
+/// above, is not one. Until then the session runs on in the gateway unseen: the cell shows idle
+/// through turns Hermes starts itself, and their approvals time out with no card to answer.
+const LINK_CHECK: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(120) };
+
+/// The config option the link check sets. Hermes' gateway adapter accepts an id it does not know
+/// and changes nothing, but first takes its gateway client, which re-opens a dropped link and
+/// re-attaches every session (`acp_adapter/gateway_server.py`, `set_config_option` and
+/// `_client`). An older Hermes may refuse the call; its answer and error are both ignored.
+const LINK_CHECK_OPTION: &str = "hq_link_check";
+
 /// How long a held model or mode change waits before HQ asks again, after Hermes said it was busy
 /// while HQ saw no turn (one Hermes started itself, not yet reported), and how many times it asks.
 const HELD_RETRY: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(10) };
@@ -672,6 +686,9 @@ enum Call {
     Nudge,
     /// `session/load` of the cell's own session after its gateway link dropped (see `REATTACH_WAITS`).
     Reattach,
+    /// `session/set_config_option` written to an idle session gone quiet (see `LINK_CHECK`);
+    /// neither its answer nor its error is used.
+    LinkCheck,
     /// A model or mode change the cell asked for, sent once Hermes was idle (see `Held`).
     Held(Held),
     /// The cell's own model or mode, set before anything the cell sent is passed on.
@@ -922,7 +939,7 @@ impl Bridge {
                 (None, Some(since)) => Some((since + OPEN_QUIET).saturating_duration_since(Instant::now())),
                 (None, None) => None,
             };
-            if let Some(nudge) = self.nudge_wait() {
+            if let Some(nudge) = self.nudge_wait().into_iter().chain(self.link_check_wait()).min() {
                 wait = Some(wait.map_or(nudge, |w| w.min(nudge)));
             }
             // A deferred change counts only while release() could send it, or the loop would spin.
@@ -939,6 +956,7 @@ impl Bridge {
                         self.own_turn_quiet();
                         self.open_quiet();
                         self.turn_quiet();
+                        self.link_check();
                         self.held_unanswered();
                         if self.prompt_retry.as_ref().is_some_and(|r| r.at <= Instant::now()) {
                             self.resend_prompt();
@@ -1122,7 +1140,7 @@ impl Bridge {
                 self.reply_ok(&held.request_id, json!({}));
                 self.release();
             }
-            Call::Nudge => {}
+            Call::Nudge | Call::LinkCheck => {}
             Call::Reattach => self.reattached(result),
         }
     }
@@ -1246,7 +1264,7 @@ impl Bridge {
             }
             // The cell keeps whatever Hermes is really using; system/init reports that.
             Call::Setup(_) => self.setup_done(),
-            Call::Nudge => {}
+            Call::Nudge | Call::LinkCheck => {}
             Call::Reattach => {
                 self.loading = false;
                 self.reattaching = false;
@@ -1767,6 +1785,25 @@ impl Bridge {
             // Narrowed to the cell's folder, so Hermes reads less of its catalog to answer.
             let params = json!({ "cwd": self.opts.cwd });
             self.call("session/list", params, Call::Nudge);
+        }
+    }
+
+    /// Whether a link check can be written (see `LINK_CHECK`): an open session, no turn of HQ's
+    /// (a prompt already learns of a lost link from its own failure), and Hermes' stdin still there,
+    /// so the loop does not wake for nothing.
+    fn link_check_wait(&self) -> Option<Duration> {
+        let open = self.session.is_some() && self.opening.is_none() && !self.loading;
+        (open && !self.in_turn && self.hermes.is_some()).then(|| (self.heard + LINK_CHECK).saturating_duration_since(Instant::now()))
+    }
+
+    /// Writes Hermes a link check once an idle session has gone quiet. Only the latest is kept, as
+    /// with the nudge, so a Hermes that holds its answers cannot grow the calls.
+    fn link_check(&mut self) {
+        if self.link_check_wait() == Some(Duration::ZERO) {
+            self.heard = Instant::now(); // once a `LINK_CHECK`, whether or not Hermes answers
+            self.calls.retain(|_, c| !matches!(c, Call::LinkCheck));
+            let params = json!({ "sessionId": self.session, "configId": LINK_CHECK_OPTION, "value": "1" });
+            self.call("session/set_config_option", params, Call::LinkCheck);
         }
     }
 
@@ -3692,6 +3729,76 @@ mod tests {
         assert_eq!(b.nudge_wait(), None);
         b.turn_quiet();
         assert_eq!(nudges(&b), 0);
+        let _ = child.kill();
+    }
+
+    #[test]
+    fn an_idle_session_gone_quiet_gets_one_link_check_at_a_time() {
+        let dir = std::env::temp_dir().join(format!("hq-hermes-link-check-{}", std::process::id()));
+        let opts = SpawnOptions { cwd: dir.to_string_lossy().into_owned(), resume: None, permission_mode: None, model: None, effort: None, fork: false, auto_tasks: false, max_agents: None, api_key: false, mcp: false, cell_key: None };
+        let mut sink = if cfg!(windows) { Command::new("findstr") } else { Command::new("cat") };
+        if cfg!(windows) {
+            sink.arg("^");
+        }
+        sink.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+        hide_console(&mut sink);
+        let mut child = sink.spawn().unwrap();
+        let (_lines, out) = std::io::pipe().unwrap();
+        let mut b = Bridge::new(child.stdin.take().unwrap(), out, dir, opts, json!([]), mpsc::channel().0);
+        let checks = |b: &Bridge| b.calls.values().filter(|c| matches!(c, Call::LinkCheck)).count();
+        let check_id = |b: &Bridge| *b.calls.iter().find(|(_, c)| matches!(c, Call::LinkCheck)).unwrap().0;
+        let long_ago = || Instant::now().checked_sub(LINK_CHECK * 2).unwrap();
+
+        // No session open yet, or one still opening or loading: nothing to check.
+        b.heard = long_ago();
+        assert_eq!(b.link_check_wait(), None);
+        b.session = Some("s1".into());
+        b.opening = Some(Instant::now());
+        assert_eq!(b.link_check_wait(), None);
+        b.opening = None;
+        b.loading = true;
+        assert_eq!(b.link_check_wait(), None);
+        b.loading = false;
+
+        // An idle session heard from lately is left alone.
+        b.heard = Instant::now();
+        b.link_check();
+        assert_eq!(checks(&b), 0, "checked a session that had only just spoken");
+        assert!(b.link_check_wait().is_some_and(|w| w > Duration::ZERO && w <= LINK_CHECK));
+
+        // Quiet past the wait: one check, and no second while it is unanswered.
+        b.heard = long_ago();
+        b.link_check();
+        assert_eq!(checks(&b), 1);
+        b.heard = long_ago();
+        b.link_check();
+        assert_eq!(checks(&b), 1, "an unanswered check was kept beside its successor");
+
+        // Its answer changes nothing the cell shows, and the next waits a whole wait again.
+        let (model, mode) = (b.model.clone(), b.mode.clone());
+        b.from_hermes(&json!({ "jsonrpc": "2.0", "id": check_id(&b), "result": { "configOptions": [] } }).to_string());
+        assert_eq!(checks(&b), 0);
+        assert!(!b.in_turn && b.own_turn.is_none() && b.hermes.is_some());
+        assert_eq!((b.model.clone(), b.mode.clone()), (model, mode));
+        b.link_check();
+        assert_eq!(checks(&b), 0, "checked again without waiting");
+
+        // Nor does a refusal (an older Hermes without the option): no error reaches the cell.
+        b.heard = long_ago();
+        b.link_check();
+        b.from_hermes(&json!({ "jsonrpc": "2.0", "id": check_id(&b), "error": { "code": -32601, "message": "Method not found" } }).to_string());
+        assert_eq!(checks(&b), 0);
+        assert!(!b.in_turn && b.hermes.is_some());
+
+        // During a turn of HQ's the nudge watches instead; with Hermes' stdin gone, nothing waits.
+        b.send_prompt(json!({ "sessionId": "s1", "prompt": [] }), json!("hi"));
+        b.heard = long_ago();
+        assert_eq!(b.link_check_wait(), None);
+        b.link_check();
+        assert_eq!(checks(&b), 0);
+        b.in_turn = false;
+        b.hermes = None;
+        assert_eq!(b.link_check_wait(), None);
         let _ = child.kill();
     }
 
