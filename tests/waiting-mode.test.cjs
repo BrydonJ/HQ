@@ -182,3 +182,11 @@ test('armed while idle with a background task, the view shows', () => {
   cell.setWaitingMode(true);
   assert.equal(cell.wmView, true);
 });
+
+test('a finished session keeps its project colour on the header', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../ui/style.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  for (const rule of css.matchAll(/([^{}]*)\{([^{}]*)\}/g)) {
+    const overridesHead = rule[1].split(',').some(sel => /\.wm-done\b.*\.cell-head\b/.test(sel));
+    assert.ok(!(overridesHead && /--proj\s*:/.test(rule[2])), `header colour changes when done: ${rule[1].trim()}`);
+  }
+});
