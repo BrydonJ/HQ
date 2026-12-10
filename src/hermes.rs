@@ -189,10 +189,14 @@ const DISCARD_TIMEOUT: Duration = Duration::from_secs(60);
 /// silence means it is stuck, not slow.
 const OPEN_QUIET: Duration = Duration::from_secs(120);
 
+/// Unit tests shorten the waits below. The live tests must not: a nudge every 300 ms buries a real
+/// Hermes in `session/list` calls and holds its turns up for minutes, so they build with HQ_LIVE=1.
+const QUICK: bool = cfg!(test) && option_env!("HQ_LIVE").is_none();
+
 /// The waits before HQ reattaches a session whose gateway link dropped (see `Bridge::schedule_reattach`).
 /// A `session/load` is what makes `hermes acp` dial its gateway again (and start it if it died):
 /// `session/list`, the nudge, reads a local catalog and never does.
-const REATTACH_WAITS: [Duration; 6] = if cfg!(test) {
+const REATTACH_WAITS: [Duration; 6] = if QUICK {
     [Duration::from_millis(50); 6]
 } else {
     [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(30), Duration::from_secs(60), Duration::from_secs(120)]
@@ -210,14 +214,14 @@ const SIDE_FRESH_PREFACE: &str = "(HQ: you are answering a side question about a
 
 /// How long a turn Hermes started itself must go without news, with no tool or question open,
 /// before HQ takes it as over: Hermes reports no end for a turn HQ did not send.
-const OWN_TURN_QUIET: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(30) };
+const OWN_TURN_QUIET: Duration = if QUICK { Duration::from_millis(300) } else { Duration::from_secs(30) };
 
 /// How long a turn HQ sent may go without a line from Hermes before HQ writes it a harmless
 /// request (`session/list`, which Hermes answers from its own catalog). Hermes' ACP adapter has
 /// been seen holding a whole turn's updates for hours (its gateway link up, the turn long done)
 /// and handing them all over the moment HQ next wrote to it; a line now and then keeps that from
 /// waiting on the user. A long tool is silent too, so this only writes, never ends the turn.
-const TURN_NUDGE: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(60) };
+const TURN_NUDGE: Duration = if QUICK { Duration::from_millis(300) } else { Duration::from_secs(60) };
 
 /// How long an open session with no turn of HQ's may go without a line from Hermes before HQ
 /// writes it a request that makes `hermes acp` check its gateway link (see `LINK_CHECK_OPTION`).
@@ -225,7 +229,7 @@ const TURN_NUDGE: Duration = if cfg!(test) { Duration::from_millis(300) } else {
 /// reconnects only on the editor's next call that needs the gateway; `session/list`, the nudge
 /// above, is not one. Until then the session runs on in the gateway unseen: the cell shows idle
 /// through turns Hermes starts itself, and their approvals time out with no card to answer.
-const LINK_CHECK: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(120) };
+const LINK_CHECK: Duration = if QUICK { Duration::from_millis(300) } else { Duration::from_secs(120) };
 
 /// The config option the link check sets. Hermes' gateway adapter accepts an id it does not know
 /// and changes nothing, but first takes its gateway client, which re-opens a dropped link and
@@ -235,7 +239,7 @@ const LINK_CHECK_OPTION: &str = "hq_link_check";
 
 /// How long a held model or mode change waits before HQ asks again, after Hermes said it was busy
 /// while HQ saw no turn (one Hermes started itself, not yet reported), and how many times it asks.
-const HELD_RETRY: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(10) };
+const HELD_RETRY: Duration = if QUICK { Duration::from_millis(300) } else { Duration::from_secs(10) };
 const HELD_TRIES: u32 = 3;
 /// How long a sent held change may go unanswered before HQ gives up on it, so a lost answer does
 /// not keep the queued prompts waiting for good.
@@ -250,7 +254,7 @@ const TURN_FAILED: &str = "admitted_turn_failed";
 /// names no cause, so any failure before the first tool call is retried: one that ran no tool did
 /// nothing outside Hermes. Each try leaves the prompt and a failure notice in Hermes' history, so the
 /// tries stay few.
-const UNSTARTED_RETRIES: [Duration; 3] = if cfg!(test) {
+const UNSTARTED_RETRIES: [Duration; 3] = if QUICK {
     [Duration::from_millis(50); 3]
 } else {
     [Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(30)]
@@ -4015,7 +4019,8 @@ mod tests {
 }
 
 /// Runs against the real `hermes` on PATH, so they are ignored by default and leave sessions in
-/// Hermes' own state. Run with `cargo test live_ -- --ignored --nocapture --test-threads=1`.
+/// Hermes' own state. Run with HQ_LIVE=1 set (see `QUICK`):
+/// `cargo test live_ -- --ignored --nocapture --test-threads=1`.
 #[cfg(test)]
 mod live {
     use super::*;
@@ -4036,6 +4041,7 @@ mod live {
     }
 
     fn start(resume: Option<&str>, fork: bool) -> Live {
+        assert!(!QUICK, "build the live tests with HQ_LIVE=1");
         let dir = workdir();
         let opts = SpawnOptions {
             cwd: dir.to_string_lossy().into_owned(),
@@ -4130,6 +4136,13 @@ mod live {
         if s.len() <= n { s.to_owned() } else { format!("{}...", &s[..s.floor_char_boundary(n)]) }
     }
 
+    /// HQ opens every session in `HERMES_SESSION_MODE`, where a plain edit never asks.
+    fn ask_before_edits(h: &mut Live) {
+        h.control("ask-mode", json!({ "subtype": "set_permission_mode", "mode": "default" }));
+        let switched = h.response("ask-mode");
+        assert_eq!(switched["subtype"], "success", "{switched}");
+    }
+
     fn allow(h: &Live, ask: &Value) {
         let response = json!({ "behavior": "allow", "updatedInput": ask["request"]["input"] });
         h.send(json!({ "type": "control_response", "response": { "subtype": "success", "request_id": ask["request_id"], "response": response } }));
@@ -4219,6 +4232,7 @@ mod live {
         // An edit asks first; deny it, then allow it.
         let file = workdir().join("hq_probe.txt");
         let _ = fs::remove_file(&file);
+        ask_before_edits(&mut h);
         h.prompt("Use your write_file tool to create hq_probe.txt in the current folder containing exactly: hi");
         let ask = h.until("can_use_tool", 300, |v| v["type"] == "control_request" || v["type"] == "result");
         assert_eq!(ask["type"], "control_request", "the edit did not ask");
@@ -4329,6 +4343,7 @@ mod live {
     #[ignore]
     fn live_permission_timeout_dismisses_the_card() {
         let mut h = start(None, false);
+        ask_before_edits(&mut h);
         h.prompt("Use your write_file tool to create hq_timeout.txt in the current folder containing exactly: hi");
         let ask = h.until("can_use_tool", 300, |v| v["type"] == "control_request");
         let cancel = h.until("control_cancel_request", 1200, |v| v["type"] == "control_cancel_request");
