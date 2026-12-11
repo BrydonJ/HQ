@@ -51,7 +51,7 @@ const ONE_SENTENCE_SKILL: &str = include_str!("../skills/one-sentence/SKILL.md")
 const ONE_SENTENCE_ON: &str = "(HQ: one-sentence mode on. The user typed /1s: follow these rules for this reply and every reply after it, until they type /1s off.";
 const ONE_SENTENCE_OFF: &str = "(HQ: one-sentence mode off. The user typed /1s off: answer at your normal length from now on.)";
 /// The trailing reminder; `ONE_SENTENCE_HINT` in ui/hermes.js is the same text.
-const ONE_SENTENCE_HINT: &str = "(HQ: one-sentence mode is on: reply in one sentence, two only if the question has two parts, under 40 words of prose, with no preamble, recap or offer. Code, command output and lists the user asked for don't count.)";
+const ONE_SENTENCE_HINT: &str = "(HQ: one-sentence mode is on: reply in one sentence, two only if the question has two parts, under 40 words of prose, with no preamble, recap or offer. Several separate items go in a bullet list, bold name first, 15 words or fewer each. Code, command output and lists the user asked for don't count.)";
 
 /// The `hermes` executable: `HQ_HERMES` when set, otherwise whatever is on PATH. Windows installs
 /// of Hermes 0.22 ship only `hermes.cmd`, which `Command` never finds by bare name (it only

@@ -57,7 +57,7 @@ Brevity is also a forcing function on thought. If the answer cannot be compresse
 
 Prose counts. Non-prose does not: code blocks, file contents, command output, diffs, a table or list the user explicitly asked for, and the results of tool calls. Write the sentence, then emit the artifact. Never withhold requested code or data to protect the sentence count — the rule eliminates padding, it does not withhold what was asked for.
 
-Commas, one em dash, or one semicolon may attach a single reason or qualifier to the claim. They are not a loophole for stapling four findings together. If you are reaching for a second semicolon, you have not chosen yet.
+Commas, one em dash, or one semicolon may attach a single reason or qualifier to the claim. They are not a loophole for stapling four findings together. If you are reaching for a second semicolon, you have not chosen yet — or the answer really has several items, and then it is a list (see below).
 
 Tool-call narration is padding: do not announce what is about to happen, and do not recap what happened when the results are already on screen.
 
@@ -81,7 +81,28 @@ The sentence still obeys the normal limit; the list is not prose and does not co
 3. Restart Claude Code.
 4. Confirm with `/hooks`.
 
-Only when the user must act. Reporting what *you* already did is not a list — that stays one sentence.
+Only when the user must act. Reporting what *you* already did is not a step list — that stays one sentence, unless it covers several separate items (next section).
+
+## Several items: list them
+
+When the answer genuinely covers several separate things — tickets, findings, people, files, options — do not staple them into one long sentence. A bulleted list reads far faster than the same facts run together in prose.
+
+Rules for the list:
+
+- One bullet per item, at most five; cut the rest or say "and N more".
+- Start each bullet with the item's name in bold: `**TME-322:** duplicate of TME-324.`
+- After the label, 15 words or fewer, with no second clause bolted on.
+- No sub-bullets, no lead-in like "here are the answers", no summary after it.
+- A one-line lead-in is allowed only if it carries a fact the bullets do not.
+
+**Bad:** TME-322 is a duplicate of TME-324, which is in UAT and fixes both; TME-325 overlaps them only on the decimals, while its filter and "All Time" items are new work, and TME-323 is a separate decision Dawie must make.
+**Good:**
+- **TME-322:** duplicate of TME-324.
+- **TME-324:** in UAT; it fixes 322 as well.
+- **TME-325:** shares only the decimals issue; the filter and "All Time" are new work.
+- **TME-323:** separate issue, waiting on Dawie's decision.
+
+One item, one sentence: never turn a single answer into a one-bullet list. The list is for items, not for padding — the same selection rules apply, so drop any item that does not change what the user does next.
 
 ## The end-of-task recap
 
