@@ -350,7 +350,10 @@ body:not(.fade-buttons):not(.hover-buttons) .cell.wm-on .cell-head:hover > .icon
 @media (prefers-reduced-motion: reduce) { .group-ring, .group-ring.smooth { transition: none; } }
 .group-swatch { display: grid; place-items: center; width: 16px; flex: none; color: var(--group, var(--fg-muted)); }
 .act-afk.on { color: var(--waiting); }
-.deputy-badge { margin-left: 6px; padding: 0 5px; border: 1px solid var(--waiting); border-radius: 3px; color: var(--waiting); font-size: 10px; line-height: 14px; text-transform: uppercase; letter-spacing: .04em; flex: none; }
+.deputy-badge { margin-left: 6px; padding: 0 5px; border: 1px solid var(--waiting); border-radius: 3px; background: color-mix(in srgb, var(--waiting) 14%, transparent); color: var(--waiting); font: inherit; font-size: 10px; line-height: 14px; text-transform: uppercase; letter-spacing: .04em; flex: none; cursor: pointer; }
+/* Filled while the live view shows, outlined while the chat does: a click switches between them. */
+.deputy-badge.chat { background: none; }
+.deputy-badge:hover { background: color-mix(in srgb, var(--waiting) 24%, transparent); }
 .act-afk.never { color: var(--fg-faint); text-decoration: line-through; }
 /* The task list at a glance ("3/7") on the progress button, in place of its icon while a list is under way. */
 .act-progress .btn-count { display: none; }
@@ -1649,3 +1652,103 @@ body.popout-body { padding: 0; background: var(--bg-alt); }
 .popout-body .cell-head > .act-popout { display: inline-flex !important; order: 998 !important; }
 .popout-body .cell-head > .act-close { order: 999 !important; }
 .popout-body .cell-head { cursor: default; }
+
+/* ---------- the deputy's live view (deputy.js): stands in for its chat, as the waiting view does ---------- */
+.deputy-view { display: none; }
+.cell.dv-on .stage { display: none; }
+.cell.dv-on:not(.collapsed) .waiting-view { display: none; }
+.cell.dv-on:not(.collapsed) .deputy-view {
+  display: flex; flex-direction: column; align-items: center; flex: 1; min-height: 0; overflow-y: auto; padding: 16px 14px; user-select: text;
+  background: radial-gradient(ellipse 70% 40% at 50% 0%, color-mix(in srgb, var(--waiting) 7%, transparent), transparent);
+}
+.dv-body { width: min(520px, 100%); font-size: 13px; margin-bottom: auto; }
+.dv-hero { display: flex; align-items: center; gap: 12px; padding: 4px 2px 12px; }
+.dv-hero-icon {
+  flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%;
+  background: color-mix(in srgb, var(--done) 12%, transparent); color: var(--done);
+}
+.dv-hero-icon .codicon { font-size: 18px; }
+.dv-hero:not(.busy) .dv-hero-icon { animation: dv-breathe 3.2s ease-in-out infinite; }
+.dv-hero.busy .dv-hero-icon { background: color-mix(in srgb, var(--link) 14%, transparent); color: var(--link); }
+@keyframes dv-breathe { 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--done) 8%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .dv-hero-icon { animation: none !important; } }
+.doc-hidden .dv-hero-icon { animation-play-state: paused !important; }
+.dv-hero-main { min-width: 0; }
+.dv-hero-title { color: var(--fg-strong); font-size: 14px; font-weight: 600; }
+.dv-hero-sub { color: var(--fg-muted); font-size: 12px; }
+.dv-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-bottom: 4px; }
+.dv-stat { padding: 6px 8px; border-radius: 6px; background: color-mix(in srgb, var(--bg-alt) 70%, transparent); border: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
+.dv-stat-n { color: var(--fg-strong); font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.dv-stat-l { color: var(--fg-faint); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dv-stat.declined .dv-stat-n { color: var(--error); }
+.dv-stat.back .dv-stat-n { color: var(--waiting); }
+.dv-section { margin-top: 12px; }
+.dv-title { margin: 0 2px 4px; color: var(--fg-faint); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+.dv-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; cursor: pointer; min-width: 0; }
+.dv-row:hover, .dv-row:focus-visible { background: var(--hover); outline: none; }
+.dv-row > .codicon { flex: none; font-size: 13px; color: var(--fg-muted); }
+.dv-row.deciding > .codicon { color: var(--link); }
+.dv-row.back > .codicon { color: var(--waiting); }
+.dv-section.back { padding: 2px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--waiting) 40%, transparent); background: color-mix(in srgb, var(--waiting) 6%, transparent); }
+.dv-section.back .dv-title { margin: 4px 8px 2px; color: var(--waiting); }
+.dv-row-main { flex: 1; min-width: 0; }
+.dv-row-line, .dv-done-line { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.dv-session { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-strong); }
+.dv-what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-muted); font-family: var(--mono); font-size: 12px; }
+.dv-row-sub { color: var(--fg-faint); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dv-clock { flex: none; color: var(--fg-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.dv-row.deciding .dv-clock { color: var(--link); }
+.dv-open { flex: none; color: var(--link); font-size: 12px; }
+.dv-done { padding: 4px 8px; border-radius: 6px; }
+.dv-done.more { cursor: pointer; }
+.dv-done.more:hover { background: var(--hover); }
+.dv-decision { flex: none; width: 74px; font-size: 12px; font-weight: 600; }
+.dv-approved .dv-decision, .dv-answered .dv-decision { color: var(--done); }
+.dv-declined .dv-decision { color: var(--error); }
+.dv-left .dv-decision { color: var(--waiting); }
+.dv-done .dv-session { max-width: 30%; font-size: 12px; color: var(--fg); }
+.dv-ago { flex: none; color: var(--fg-faint); font-size: 11px; }
+.dv-done-more { margin: 3px 0 2px 82px; font-size: 12px; }
+.dv-answer { color: var(--fg-muted); font-family: var(--mono); overflow-wrap: anywhere; }
+.dv-reason { color: var(--fg-muted); font-style: italic; overflow-wrap: anywhere; }
+.dv-empty { margin-top: 14px; padding: 12px; border-radius: 8px; border: 1px dashed var(--border-strong); color: var(--fg-faint); text-align: center; }
+.dv-foot { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
+.dv-foot .spacer { flex: 1; }
+.dv-foot-note { color: var(--fg-faint); font-size: 11.5px; }
+.dv-chat { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 2px 8px; }
+/* The back-from-AFK card, in the chat and at the top of the view. */
+.deputy-away {
+  padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--waiting) 45%, var(--border)); border-radius: 6px;
+  background: color-mix(in srgb, var(--waiting) 7%, var(--bg));
+}
+.item.deputy-away::before { display: none; }
+.dv-body > .deputy-away { margin-bottom: 10px; }
+.deputy-away .afk-head .spacer { flex: 1; }
+.deputy-away .afk-head .icon-btn { margin: -2px -4px -2px 0; }
+.da-section { margin-top: 6px; }
+.da-title { color: var(--fg-faint); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 2px; }
+.da-session { flex: none; max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-strong); font-size: 12.5px; }
+.deputy-away .afk-row .link-btn { flex: none; color: var(--link); font-size: 12px; }
+/* A prompt HQ sent the deputy: one line in its chat, which folds open on the full briefing. */
+.item.deputy-row { padding-left: 0; }
+.item.deputy-row::before { display: none; }
+.dr-line {
+  display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; padding: 4px 6px; border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-radius: 6px; background: color-mix(in srgb, var(--bg-alt) 60%, transparent); color: var(--fg); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer;
+}
+.dr-line:hover { background: var(--hover); }
+.dr-line > .codicon { flex: none; font-size: 12px; color: var(--fg-muted); }
+.dr-line > .codicon-chevron-right { color: var(--fg-faint); transition: transform 0.15s; }
+.deputy-row.open .dr-line > .codicon-chevron-right { transform: rotate(90deg); }
+.dr-session { flex: none; max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-strong); }
+.dr-what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-muted); font-family: var(--mono); font-size: 12px; }
+.dr-note .dr-what { font-family: inherit; }
+.dr-out { flex: none; padding: 0 6px; border-radius: 3px; font-size: 11px; font-weight: 600; line-height: 16px; }
+.dr-out.dr-none { display: none; }
+.dr-approved, .dr-answered { color: var(--done); background: color-mix(in srgb, var(--done) 14%, transparent); }
+.dr-declined { color: var(--error); background: color-mix(in srgb, var(--error) 14%, transparent); }
+.dr-left { color: var(--waiting); background: color-mix(in srgb, var(--waiting) 14%, transparent); }
+.dr-deciding { color: var(--link); background: color-mix(in srgb, var(--link) 12%, transparent); }
+.dr-line .stamp { flex: none; float: none; margin: 0; }
+.dr-more { display: none; margin-top: 4px; padding: 6px 8px; border-left: 2px solid var(--border-strong); font-size: 12.5px; }
+.deputy-row.open .dr-more { display: block; }

@@ -34,6 +34,7 @@ const DEPUTY_ANSWER_MS = 3 * 60 * 1000; // a forwarded prompt the deputy has not
 
 const deputy = {
   prompts: new Map(), // prompt id -> { cell, requestId, card, at }: forwarded and not yet answered
+  away: null,         // { since, until } of the AFK the back-from-AFK card is about, until dismissed in the view
 };
 
 /** The deputy's cell, or null. */
@@ -61,10 +62,15 @@ function deputyRefuseMessage(caller, target) {
   if (target === deputyCell() && caller !== target) fail(`Session ${target.hqId} is the user's deputy while they are away and takes no messages from other sessions.`);
 }
 
+/** Whether the deputy `d` answers for `cell` at all, whatever the prompt (deputyCovers adds the prompt's own checks). */
+function deputyCoversCell(d, cell) {
+  return !!d && d !== cell && !deputyTied(d, cell) && cell.afk !== false && !cell.launched && !cell.missing && !cell.closing && cell.backend !== 'cloud';
+}
+
 /** Whether a card is the deputy's to answer (now or after its countdown). */
 function deputyCovers(cell, requestId, card) {
   const d = deputyCell();
-  return !!d && d !== cell && card.dataset.kind !== 'masked' && !deputyTied(d, cell) && cell.afk !== false && !cell.launched && !cell.missing && !cell.closing && cell.backend !== 'cloud'
+  return deputyCoversCell(d, cell) && card.dataset.kind !== 'masked'
     && !String(requestId).startsWith('mcp-') && !card.deputyLeft && !(cell.deputyLeftIds || []).includes(deputyLeftKey(requestId, card))
     // Hermes marks only a call whose shown input is what runs (hermes.rs).
     && !(cell.backend === 'hermes' && card.dataset.kind === 'permission' && !(card.afkReq && card.afkReq.hermes_reviewable === true))
@@ -96,6 +102,11 @@ function deputyTyping(card) {
   return fields.some(f => (f.value || '').trim() || focused(f));
 }
 
+/** Whether `v` is a prompt id as newDeputyId makes them. */
+function deputyPromptId(v) {
+  return typeof v === 'string' && /^p[0-9a-z]{4}$/.test(v);
+}
+
 function newDeputyId() {
   for (;;) {
     const id = 'p' + Math.random().toString(36).slice(2, 6);
@@ -110,7 +121,7 @@ function deputyWatch(cell, requestId, card) {
   const d = deputyCell();
   const due = (card.armedAt || Date.now()) + AFK_GRACE_MS;
   const count = promptCountdown(card, due, 'To your deputy in ', `Goes to your deputy, ${d ? mcpName(d) : 'a session'}, then. Answer it yourself before then to keep it.`);
-  card.deputy = { el: count.el, tick: count.tick, timer: setTimeout(() => deputyForward(cell, requestId, card), Math.max(0, due - Date.now())) };
+  card.deputy = { el: count.el, tick: count.tick, due, timer: setTimeout(() => deputyForward(cell, requestId, card), Math.max(0, due - Date.now())) };
 }
 
 /** Takes a card off the deputy: it was answered, withdrawn, or the deputy changed. */
@@ -145,13 +156,14 @@ function deputyLeftKey(requestId, card) {
  * Gives a prompt back from the deputy, for good: to AFK's deferral if AFK covers it, else to the user.
  */
 function deputyGiveBack(cell, requestId, card, why) {
-  const forwarded = !!(card.deputy && card.deputy.id); // else the deputy never saw it: nothing to log
+  const forwarded = card.deputy && card.deputy.id; // else the deputy never saw it: nothing to log
   deputyUnwatch(card);
   card.deputyLeft = true;
+  card.deputyLeftWhy = why;
   const key = deputyLeftKey(requestId, card);
   cell.deputyLeftIds = [...(cell.deputyLeftIds || []).filter(x => x !== key), key].slice(-50);
   const live = cell.pending.get(requestId) === card && !cell.closing;
-  if (forwarded && live) deputyRecord(cell, card, 'left', why); // saves
+  if (forwarded && live) deputyRecord(cell, card, 'left', why, null, forwarded); // saves
   else saveState();
   if (!live) return;
   cell.notice(`Your deputy ${why}: ${afkToolText(cell, card.afkReq || {})} is back with you.`);
@@ -232,7 +244,7 @@ function deputyForward(cell, requestId, card) {
   const text = deputyPromptText(id, cell, card);
   deputy.prompts.set(id, { cell, requestId, card, at: Date.now(), body: text.body });
   cell.notice(`Sent ${afkToolText(cell, card.afkReq || {})} to your deputy, ${mcpName(d)}.`);
-  d.notice(`From "${deputyLabel(cell)}": ${afkToolText(cell, card.afkReq || {})}`);
+  // The deputy's chat shows the prompt as one line (deputyPromptRow), with its outcome once it is answered.
   mcpSend(d, text.head + text.body);
 }
 
@@ -282,10 +294,12 @@ function setDeputy(cell) {
   }
   if (old && old !== cell) old.notice('This session is no longer your deputy.');
   if (cell && cell !== old) {
+    cell.deputyChat = false; // the live view first (deputyViewSync)
     cell.notice('This session is now your deputy: prompts that wait in other sessions come here after a minute.');
     mcpSend(cell, deputyIntroText());
   }
   for (const c of app.cells) c.renderAfk();
+  deputyViewSync();
   saveState();
 }
 
@@ -341,7 +355,7 @@ Object.assign(MCP_TOOLS, {
       // Answered first, so a failed note cannot leave the card stuck; only Claude reads the reason above.
       deputyTell(cell, `Your request (${what}) was declined. ${DEPUTY_DENY_TEXT}`).catch(() => {});
       cell.notice(`Your deputy, ${name}, declined ${what} (${reason}).`);
-      deputyRecord(cell, card, 'declined', reason);
+      deputyRecord(cell, card, 'declined', reason, null, id);
       if (cell.afkOn) afkRecord(cell, 'deputy', `Declined ${what}: ${reason}`);
       return `Declined ${id}.`;
     }
@@ -372,7 +386,7 @@ Object.assign(MCP_TOOLS, {
     if (kind === 'plan' && card.notifyAnswers) card.notifyAnswers.approve();
     else cell.answer(requestId, { behavior: 'allow', updatedInput });
     cell.notice(`Your deputy, ${name}, ${kind === 'question' ? 'answered' : 'approved'} ${req.input && req.input.command ? `${req.display_name || req.tool_name}: ${req.input.command}` : what}${reason ? ` (${reason})` : ''}.`);
-    deputyRecord(cell, card, kind === 'question' ? 'answered' : 'approved', reason, kind === 'question' ? updatedInput.answers : null);
+    deputyRecord(cell, card, kind === 'question' ? 'answered' : 'approved', reason, kind === 'question' ? updatedInput.answers : null, id);
     if (cell.afkOn) afkRecord(cell, 'deputy', `${kind === 'question' ? 'Answered' : 'Approved'} ${what}`);
     return `${kind === 'question' ? 'Answered' : 'Approved'} ${id}.`;
   },
@@ -418,6 +432,7 @@ function sanitizeDeputyLog(log) {
   const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
   return log.filter(e => e && Number.isFinite(e.at) && typeof e.decision === 'string' && Object.hasOwn(DEPUTY_DECISIONS, e.decision)).slice(-DEPUTY_LOG_MAX).map(e => ({
     at: e.at, session: str(e.session, 20), name: str(e.name, 200), kind: str(e.kind, 20), decision: e.decision, what: str(e.what, DEPUTY_LOG_TEXT), reason: str(e.reason, DEPUTY_LOG_TEXT),
+    prompt: deputyPromptId(e.prompt) ? e.prompt : undefined,
     answers: Array.isArray(e.answers) ? e.answers.filter(a => a && typeof a.q === 'string' && typeof a.a === 'string').slice(0, 20).map(a => ({ q: a.q.slice(0, DEPUTY_LOG_TEXT), a: a.a.slice(0, DEPUTY_LOG_TEXT) })) : undefined,
   }));
 }
@@ -427,20 +442,21 @@ function deputyRecord(...args) {
   try { deputyRecordNow(...args); } catch (e) { console.error('deputy log', e); saveState(); }
 }
 
-function deputyRecordNow(cell, card, decision, reason, answers) {
+function deputyRecordNow(cell, card, decision, reason, answers, prompt) {
   const req = card.afkReq || {};
   // Short and masked: the state file need not hold a whole command or answer, which may carry a token.
   // The session's own transcript on disk has them in full anyway.
   const what = req.input && typeof req.input.command === 'string' ? `${req.display_name || req.tool_name}: ${firstLine(req.input.command)}` : afkToolText(cell, req);
   const entry = { at: Date.now(), session: cell.hqId, name: deputyLabel(cell), kind: card.dataset.kind, decision, what: deputyLogText(what), reason: deputyLogText(reason) };
+  if (deputyPromptId(prompt)) entry.prompt = prompt; // ties the entry to its line in the deputy's chat
   if (answers) entry.answers = Object.entries(answers).slice(0, 20).map(([q, a]) => ({ q: deputyLogText(q), a: deputyLogText(a) }));
   if (!Array.isArray(app.deputyLog)) app.deputyLog = [];
   app.deputyLog.push(entry);
   if (app.deputyLog.length > DEPUTY_LOG_MAX) app.deputyLog.splice(0, app.deputyLog.length - DEPUTY_LOG_MAX);
   saveState();
-  const d = deputyCell();
-  if (d && d !== cell) d.notice(`${DEPUTY_DECISIONS[decision]} for "${entry.name}": ${entry.what}${entry.reason ? ` — ${entry.reason}` : ''}`);
   deputyLogChanged();
+  if (entry.prompt) deputyRowsUpdate(entry.prompt);
+  deputyViewSync();
 }
 
 /** Re-draws the log in Settings > Deputy if it is showing: only the log, so focus and typing elsewhere are kept. */
@@ -570,4 +586,357 @@ function renderDeputySettings(row) {
     r.projects.length < DEPUTY_PROJECTS_MAX ? h('div', { class: 'setting' }, h('button', { class: 'btn', text: 'Add project instructions', onclick: () => { r.projects.push({ match: '', text: '' }); save(); renderSettings(); } })) : null,
     ...renderDeputyLog(),
   ];
+}
+
+// ---------- the deputy's live view ----------
+//
+// The deputy's cell shows a live view in place of its chat, the way waiting mode does for a working
+// session: what it is watching, the prompt it is deciding now, the prompts counting down to it, the
+// ones it gave back that still wait for the user, and a short feed of what it did. The Deputy badge in
+// the header switches between the view and the chat. A prompt of the deputy's own shows the chat, which
+// has its card. The view is redrawn only when what it lists changes; a one-second tick keeps its clocks.
+
+const DEPUTY_VIEW_TICK_MS = 1000;
+const DEPUTY_VIEW_DONE = 8;          // feed rows shown; Settings > Deputy has the rest
+const DEPUTY_KIND_ICONS = { permission: 'shield', question: 'question', plan: 'checklist' };
+let deputyViewTimer = 0;
+let deputyViewSig = '';
+const deputyViewOpen = new Set(); // feed rows the user opened, by their time
+
+/** "0:41", "12:05", "1:02:07". */
+function deputyClock(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  const hh = Math.floor(s / 3600), mm = Math.floor(s / 60) % 60, ss = String(s % 60).padStart(2, '0');
+  return hh ? `${hh}:${String(mm).padStart(2, '0')}:${ss}` : `${mm}:${ss}`;
+}
+
+/** "a minute": how long a prompt waits for the user before it comes to the deputy. */
+function deputyGraceText() {
+  const m = Math.round(AFK_GRACE_MS / 60000);
+  return m === 1 ? 'a minute' : `${m} minutes`;
+}
+
+/** "now", "4m", "2h", "3d": how long ago. */
+function deputyAgo(at) {
+  const m = Math.floor((Date.now() - at) / 60000);
+  return m < 1 ? 'now' : m < 60 ? `${m}m` : m < 60 * 24 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`;
+}
+
+/** What a waiting prompt is, in one line. */
+function deputyWhat(cell, card) {
+  const req = card.afkReq || {};
+  const kind = card.dataset.kind;
+  if (kind === 'plan') return 'Plan approval';
+  if (kind === 'question') {
+    const qs = deputyQuestions(req.input || {});
+    const first = qs[0] && typeof qs[0].question === 'string' ? firstLine(qs[0].question, 140) : 'A question';
+    return qs.length > 1 ? `${first} (+${qs.length - 1} more)` : first;
+  }
+  return afkToolText(cell, req);
+}
+
+/** Everything the view lists, from the cells' own cards and the deputy's prompts. */
+function deputyViewState() {
+  const d = deputyCell();
+  const deciding = [], next = [], back = [];
+  for (const c of app.cells) {
+    if (c.closing) continue;
+    for (const [requestId, card] of c.pending) {
+      const s = card.deputy;
+      if (s && s.id) {
+        const p = deputy.prompts.get(s.id);
+        deciding.push({ cell: c, card, key: s.id, since: p ? p.at : Date.now() });
+      } else if (s && s.due) next.push({ cell: c, card, key: `${c.hqId}:${requestId}`, due: s.due });
+      else if (card.deputyLeft) back.push({ cell: c, card, key: `${c.hqId}:${requestId}` });
+    }
+  }
+  next.sort((a, b) => a.due - b.due);
+  const watching = d ? app.cells.filter(c => deputyCoversCell(d, c)).length : 0;
+  // Counted since this AFK began, or since midnight when the user is not away.
+  const midnight = new Date(Date.now()); midnight.setHours(0, 0, 0, 0);
+  const since = app.afk && Number.isFinite(app.afk.since) ? app.afk.since : midnight.getTime();
+  const log = Array.isArray(app.deputyLog) ? app.deputyLog : [];
+  const counts = {};
+  for (const e of log) if (e.at >= since) counts[e.decision] = (counts[e.decision] || 0) + 1;
+  return { d, deciding, next, back, watching, since, counts, log };
+}
+
+/** Whether the deputy's cell shows the view now. */
+function deputyViewOn(cell) {
+  return !!cell && deputyCell() === cell && !cell.deputyChat && cell.pending.size === 0 && !!cell.deputyEl;
+}
+
+/**
+ * Shows or hides the view in every cell, and redraws it when what it lists has changed. Runs on the
+ * tick while there is a deputy, and whenever the deputy or its log changes. Never throws.
+ */
+function deputyViewSync() {
+  try { deputyViewSyncNow(); } catch (e) { console.error('deputy view', e); }
+}
+
+function deputyViewSyncNow() {
+  const d = deputyCell();
+  for (const c of app.cells) {
+    if (!c.el || !c.el.classList) continue;
+    const on = deputyViewOn(c);
+    c.el.classList.toggle('dv-on', on);
+    if (c.deputyBadge) {
+      c.deputyBadge.classList.toggle('chat', !on);
+      c.deputyBadge.title = on ? 'Your deputy. Click to show its chat.' : 'Your deputy. Click to show what it is watching and deciding.';
+    }
+  }
+  const live = d && d.el && d.deputyEl;
+  if (live && !deputyViewTimer) deputyViewTimer = setInterval(deputyViewSync, DEPUTY_VIEW_TICK_MS);
+  else if (!live && deputyViewTimer) { clearInterval(deputyViewTimer); deputyViewTimer = 0; deputyViewSig = ''; }
+  if (!live || !deputyViewOn(d)) { deputyViewSig = ''; return; }
+  const st = deputyViewState();
+  const sig = JSON.stringify([st.watching, st.since, st.counts, st.deciding.map(x => x.key), st.next.map(x => x.key), st.back.map(x => x.key),
+    st.log.length, st.log.length && st.log[st.log.length - 1].at, [...deputyViewOpen], !!deputy.away, app.afk && app.afk.until, d.status]);
+  if (sig !== deputyViewSig) {
+    deputyViewSig = sig;
+    d.deputyEl.replaceChildren(...deputyViewParts(st));
+  }
+  deputyViewClocks(d.deputyEl);
+}
+
+/** Updates the countdowns and timers in place, so a redraw is needed only when the lists change. */
+function deputyViewClocks(root) {
+  if (typeof root.querySelectorAll !== 'function') return;
+  const now = Date.now();
+  for (const el of root.querySelectorAll('[data-due]')) el.textContent = `in ${deputyClock(Number(el.dataset.due) - now)}`;
+  for (const el of root.querySelectorAll('[data-since]')) el.textContent = deputyClock(now - Number(el.dataset.since));
+  for (const el of root.querySelectorAll('[data-ago]')) el.textContent = deputyAgo(Number(el.dataset.ago));
+}
+
+/** Jumps to a session from the view. */
+function deputyOpen(cell) {
+  if (app.cells.includes(cell) && typeof revealCell === 'function') revealCell(cell);
+}
+
+function deputyViewParts(st) {
+  const { d } = st;
+  const busy = st.deciding.length > 0;
+  const n = st.watching;
+  const until = app.afk ? (app.afk.until == null ? 'You are away until you are back.' : `You are away until ${afkClock(app.afk.until)}.`)
+    : `A prompt you leave for ${deputyGraceText()} comes here.`;
+  const hero = h('div', { class: `dv-hero${busy ? ' busy' : ''}` },
+    h('span', { class: 'dv-hero-icon' }, icon(busy ? 'loading codicon-modifier-spin' : 'eye')),
+    h('div', { class: 'dv-hero-main' },
+      h('div', { class: 'dv-hero-title', text: busy ? `Deciding ${st.deciding.length === 1 ? 'a prompt' : `${st.deciding.length} prompts`}`
+        : n ? `Watching ${n} session${n === 1 ? '' : 's'}` : 'No sessions to watch' }),
+      h('div', { class: 'dv-hero-sub', text: until })));
+
+  const sinceText = app.afk ? `Since ${afkClock(st.since)}` : 'Today';
+  const stat = (label, value, cls) => h('div', { class: `dv-stat${cls ? ` ${cls}` : ''}` }, h('div', { class: 'dv-stat-n', text: String(value) }), h('div', { class: 'dv-stat-l', text: label }));
+  const c = st.counts;
+  const stats = h('div', { class: 'dv-stats', title: `${sinceText}: what your deputy did` },
+    stat('Approved', c.approved || 0), stat('Answered', c.answered || 0), stat('Declined', c.declined || 0, c.declined ? 'declined' : ''),
+    stat('Back with you', st.back.length, st.back.length ? 'back' : ''));
+
+  const row = (x, cls, ico, right, extra) => h('div', { class: `dv-row ${cls}`, role: 'button', tabindex: '0',
+    title: `Open "${deputyLabel(x.cell)}"`, onclick: () => deputyOpen(x.cell), onkeydown: e => { if (e.key === 'Enter') deputyOpen(x.cell); } },
+  icon(ico),
+  h('div', { class: 'dv-row-main' },
+    h('div', { class: 'dv-row-line' }, h('span', { class: 'dv-session', text: deputyLabel(x.cell) }), h('span', { class: 'dv-what', text: deputyWhat(x.cell, x.card) })),
+    extra ? h('div', { class: 'dv-row-sub', text: extra }) : null),
+  right);
+  const section = (title, rows, cls) => rows.length ? h('div', { class: `dv-section${cls ? ` ${cls}` : ''}` }, h('div', { class: 'dv-title', text: title }), ...rows) : null;
+
+  const deciding = section('Deciding now', st.deciding.map(x => row(x, 'deciding', DEPUTY_KIND_ICONS[x.card.dataset.kind] || 'shield',
+    h('span', { class: 'dv-clock', 'data-since': String(x.since), title: `Goes back to you if it is not answered within ${DEPUTY_ANSWER_MS / 60000} minutes` }))));
+  const next = section('Up next', st.next.map(x => row(x, 'next', 'clock',
+    h('span', { class: 'dv-clock', 'data-due': String(x.due), title: 'Answer it yourself before then to keep it' }))));
+  const back = section('Back with you', st.back.map(x => row(x, 'back', 'hand',
+    h('span', { class: 'dv-open', text: 'Open' }), x.card.deputyLeftWhy ? `Your deputy ${x.card.deputyLeftWhy}.` : '')), 'back');
+
+  const feed = [...st.log].reverse().slice(0, DEPUTY_VIEW_DONE).map(e => {
+    const open = deputyViewOpen.has(e.at);
+    const more = !!(e.reason || (e.answers && e.answers.length));
+    return h('div', { class: `dv-done dv-${e.decision}${open ? ' open' : ''}${more ? ' more' : ''}`, title: more ? (open ? 'Click to hide the details' : 'Click for the details') : null,
+      onclick: () => { if (!more) return; if (open) deputyViewOpen.delete(e.at); else deputyViewOpen.add(e.at); deputyViewSync(); } },
+    h('div', { class: 'dv-done-line' },
+      h('span', { class: 'dv-decision', text: DEPUTY_DECISIONS[e.decision] }),
+      h('span', { class: 'dv-session', text: e.name || e.session }),
+      h('span', { class: 'dv-what', text: e.what }),
+      h('span', { class: 'dv-ago', 'data-ago': String(e.at), title: new Date(e.at).toLocaleString() })),
+    open ? h('div', { class: 'dv-done-more' },
+      ...(e.answers || []).map(a => h('div', { class: 'dv-answer', text: `${a.q} → ${a.a}` })),
+      e.reason ? h('div', { class: 'dv-reason', text: e.reason }) : null) : null);
+  });
+  const done = section('Done', feed);
+
+  const empty = !deciding && !next && !back && !feed.length
+    ? h('div', { class: 'dv-empty', text: `Nothing waiting. A prompt that waits in another session for ${deputyGraceText()} comes here.` }) : null;
+  const away = deputy.away ? deputyAwayCard(deputy.away, true) : null;
+  const foot = h('div', { class: 'dv-foot' },
+    d && d.status === 'running' && !busy ? h('span', { class: 'dv-foot-note', text: `${d.agent} is working` }) : null,
+    h('span', { class: 'spacer' }),
+    h('button', { class: 'btn dv-chat', onclick: () => { d.deputyChat = true; deputyViewSync(); } }, icon('comment-discussion'), 'Show chat'));
+  return [h('div', { class: 'dv-body' }, hero, away, stats, deciding, next, back, done, empty, foot)].filter(Boolean);
+}
+
+/** The Deputy badge was clicked: the view or the chat. */
+function deputyToggleChat(cell) {
+  if (deputyCell() !== cell) return;
+  cell.deputyChat = !cell.deputyChat;
+  deputyViewSync();
+}
+
+// ---------- the deputy's chat: one line per prompt ----------
+//
+// A prompt HQ sends the deputy is a long briefing (its defaults, the user's rules and the prompt in
+// full). The deputy needs all of it; the user needs a line. Its chat shows each one as a single line,
+// with the session, what it is and how the deputy answered, and the briefing folds open on a click.
+
+/** The text inside the first fence after `label` in a briefing, as deputyFence wrote it, or null. */
+function deputyFenceAfter(body, label) {
+  const i = body.indexOf(label);
+  if (i < 0) return null;
+  const start = body.indexOf('```\n', i);
+  if (start < 0) return null;
+  const end = body.indexOf('\n```', start + 4);
+  return body.slice(start + 4, end < 0 ? undefined : end).replace(/​/g, '');
+}
+
+/** What a briefing asks about, in one line: from the prompt itself while it waits, else from the briefing's text. */
+function deputyBriefingWhat(body, id) {
+  const p = id && deputy.prompts.get(id);
+  if (p) return deputyWhat(p.cell, p.card);
+  const kind = /is waiting on (a question|a plan approval|a permission)/.exec(body);
+  if (kind && kind[1] === 'a plan approval') return 'Plan approval';
+  if (kind && kind[1] === 'a question') {
+    try {
+      const qs = JSON.parse(deputyFenceAfter(body, 'Questions (') || '[]');
+      if (qs[0] && typeof qs[0].question === 'string') return firstLine(qs[0].question, 140) + (qs.length > 1 ? ` (+${qs.length - 1} more)` : '');
+    } catch {}
+    return 'A question';
+  }
+  const fence = deputyFenceAfter(body, 'Tool and input:');
+  if (!fence) return 'A permission';
+  try {
+    const { tool, input } = JSON.parse(fence);
+    const i = input || {};
+    const detail = i.command || i.file_path || i.path || i.url || i.pattern || '';
+    return detail ? `${tool}: ${firstLine(String(detail), 140)}` : String(tool || 'A permission');
+  } catch {
+    const tool = /"tool": "([^"\n]{1,60})"/.exec(fence); // cut short: the tool's name at least
+    return tool ? tool[1] : 'A permission';
+  }
+}
+
+/** How the deputy answered prompt `id` from `session`, if it has. */
+function deputyOutcome(id, session) {
+  const log = Array.isArray(app.deputyLog) ? app.deputyLog : [];
+  for (let i = log.length - 1; i >= 0; i--) if (log[i].prompt === id && (!session || log[i].session === session)) return log[i];
+  return null;
+}
+
+/** Fills in a line's outcome chip. */
+function deputyRowOutcome(row) {
+  const chip = row.querySelector('.dr-out');
+  if (!chip) return;
+  const id = row.dataset.prompt, e = deputyOutcome(id, row.dataset.session);
+  const deciding = !e && deputy.prompts.has(id);
+  chip.className = `dr-out${e ? ` dr-${e.decision}` : deciding ? ' dr-deciding' : ' dr-none'}`;
+  chip.textContent = e ? DEPUTY_DECISIONS[e.decision] : deciding ? 'Deciding…' : '';
+  chip.title = e && e.reason ? e.reason : '';
+}
+
+/** Redraws the outcome of prompt `id` wherever its line is shown. */
+function deputyRowsUpdate(id) {
+  for (const c of app.cells) {
+    const root = c.msgs;
+    if (!root || typeof root.querySelectorAll !== 'function') continue;
+    for (const row of root.querySelectorAll('.deputy-row[data-prompt]')) if (row.dataset.prompt === id) deputyRowOutcome(row);
+  }
+}
+
+/** A line that folds open on the full text. `body` is drawn only when first opened. */
+function deputyFoldRow(cls, ico, parts, body, ms, attrs = {}) {
+  const more = h('div', { class: 'dr-more' });
+  const row = h('div', { class: `item deputy-row ${cls}`, ...attrs });
+  const toggle = h('button', { class: 'dr-line', type: 'button', title: 'Show the full message',
+    onclick: () => {
+      const open = !row.classList.contains('open');
+      row.classList.toggle('open', open);
+      toggle.title = open ? 'Hide the full message' : 'Show the full message';
+      if (open && !more.firstChild) more.append(userTextView(body));
+    } },
+  icon('chevron-right'), icon(ico), ...parts, stamp(ms));
+  row.append(toggle, more);
+  return row;
+}
+
+/** One forwarded prompt in the deputy's chat. */
+function deputyPromptRow(body, ms, sessionId) {
+  const id = (/Prompt id: (p[0-9a-z]{4})\./.exec(body) || [])[1] || '';
+  const named = app.cells.find(c => c.hqId === sessionId);
+  const kind = /is waiting on (a question|a plan approval|a permission)/.exec(body);
+  const ico = !kind ? 'shield' : kind[1] === 'a question' ? DEPUTY_KIND_ICONS.question : kind[1] === 'a plan approval' ? DEPUTY_KIND_ICONS.plan : DEPUTY_KIND_ICONS.permission;
+  const row = deputyFoldRow('dr-prompt', ico, [
+    h('span', { class: 'dr-session', text: named ? deputyLabel(named) : sessionId, title: `Session ${sessionId}` }),
+    h('span', { class: 'dr-what', text: deputyBriefingWhat(body, id) }),
+    h('span', { class: 'dr-out' })], body, ms, id ? { 'data-prompt': id, 'data-session': sessionId } : {});
+  deputyRowOutcome(row);
+  return row;
+}
+
+/** HQ's other words to the deputy (its instructions): one line too, when they are long. */
+function deputyNoteRow(body, ms) {
+  return deputyFoldRow('dr-note', 'person', [h('span', { class: 'dr-what', text: firstLine(body, 120) })], body, ms);
+}
+
+// ---------- back from AFK: what the deputy did ----------
+//
+// When HQ's AFK ends (I'm back, or its time runs out), the deputy's cell gets one card: what it did
+// while the user was away, and what still waits for them, with a way to each. While that cell is the
+// deputy, its live view shows the card too, until the user dismisses it. Run from syncAfk (afk.js),
+// before an AFK-made deputy stops being the deputy.
+
+let deputyAwaySince = null; // when the AFK now running began, or null
+
+function deputyAfkChanged() {
+  try {
+    const on = app.afk && Number.isFinite(app.afk.since) ? app.afk.since : null;
+    if (on != null) { if (deputyAwaySince == null) deputyAwaySince = on; return; }
+    const since = deputyAwaySince;
+    deputyAwaySince = null;
+    if (since != null) deputyBackSummary(since, Date.now());
+  } catch (e) { console.error('deputy summary', e); }
+}
+
+function deputyBackSummary(since, until) {
+  const d = deputyCell();
+  const entries = (Array.isArray(app.deputyLog) ? app.deputyLog : []).filter(e => e.at >= since);
+  if (!d || !entries.length) return;
+  deputy.away = { since, until };
+  d.append(deputyAwayCard(deputy.away, false));
+  d.markUnread();
+  d.refreshState();
+  deputyViewSync();
+}
+
+/** The card: in the chat (`inView` false) or at the top of the live view, which can dismiss it. */
+function deputyAwayCard(away, inView) {
+  const entries = (Array.isArray(app.deputyLog) ? app.deputyLog : []).filter(e => e.at >= away.since && e.at <= away.until + 1000);
+  const counts = {};
+  for (const e of entries) counts[e.decision] = (counts[e.decision] || 0) + 1;
+  const summary = Object.keys(DEPUTY_DECISIONS).filter(k => counts[k]).map(k => `${counts[k]} ${DEPUTY_DECISIONS[k].toLowerCase()}`).join(' · ');
+  // Still waiting now, whenever the card is drawn: a prompt answered since drops off.
+  const back = [];
+  for (const c of app.cells) for (const card of c.pending.values()) if (card.deputyLeft && !c.closing) back.push({ cell: c, card });
+  const declined = entries.filter(e => e.decision === 'declined').slice(-5).reverse();
+  const open = cell => h('button', { class: 'link-btn', text: 'Open', onclick: () => deputyOpen(cell) });
+  return h('div', { class: `${inView ? '' : 'item '}deputy-away` },
+    h('div', { class: 'afk-head' }, icon('person'), h('span', { text: `Your deputy while you were away (${afkClock(away.since)} – ${afkClock(away.until)})` }),
+      inView ? h('span', { class: 'spacer' }) : null,
+      inView ? h('button', { class: 'icon-btn', title: 'Dismiss', onclick: () => { deputy.away = null; deputyViewSync(); } }, icon('close')) : null),
+    h('div', { class: 'afk-summary', text: summary }),
+    back.length ? h('div', { class: 'da-section' }, h('div', { class: 'da-title', text: `Waiting for you (${back.length})` }),
+      ...back.map(x => h('div', { class: 'afk-row' }, icon('hand'), h('span', { class: 'da-session', text: deputyLabel(x.cell) }),
+        h('span', { class: 'afk-text', text: deputyWhat(x.cell, x.card) }), open(x.cell)))) : null,
+    declined.length ? h('div', { class: 'da-section' }, h('div', { class: 'da-title', text: 'Declined' }),
+      ...declined.map(e => h('div', { class: 'afk-row' }, icon('circle-slash'), h('span', { class: 'da-session', text: e.name || e.session }),
+        h('span', { class: 'afk-text', text: e.reason ? `${e.what} (${e.reason})` : e.what })))) : null,
+    h('div', { class: 'afk-hint', text: 'Everything it did is in Settings > Deputy.' }));
 }

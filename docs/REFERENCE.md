@@ -366,6 +366,13 @@ Everything HQ does, in detail. New to HQ? Start with the [README](../README.md).
   - The deputy sees long commands, edits and plans in full. Only extremely large inputs (over
     60,000 characters, or 100,000 for plans) are still too long to allow; it can only deny or
     leave those.
+  - The deputy's cell shows a live view instead of its chat: what it is deciding now and the
+    time left, what is up next with its countdown, what it left for you, and today's decisions
+    with their reasons. Click the **Deputy** badge in its header to switch to the chat and back.
+  - In the deputy's chat, each prompt it was sent is one line (session, what it asks, and how
+    it was answered); click a line to see the full message.
+  - When AFK ends, the deputy's cell gets a summary of what it did while you were away and
+    what is still waiting for you, with a link to each waiting session.
 - Keys:
   - Esc: stop the focused session. If Claude has not stopped 10 seconds later, the chat offers
     **Force stop**, which ends the process; the session resumes when you next send a message.
