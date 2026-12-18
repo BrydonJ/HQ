@@ -537,19 +537,23 @@ test('stray spaces in a project name still match; Codex permission grants stay w
   assert.doesNotMatch(t.sent[0].text, /approved this already/);
 });
 
-test('every decision is logged with the session it was for, and told in the deputy\'s own cell', async () => {
+test('every decision is logged with the session and prompt it was for, and its line in the deputy\'s chat can find it', async () => {
   const { t, boss, cell, call, promptId } = setup();
   t.arm(cell, 'r1', t.card(cell));
   await t.tick(GRACE);
-  assert.match(boss.notices.at(-1), /From "swrkx"/);
-  await call(boss, 'answer_prompt', { prompt: promptId(), decision: 'allow', reason: 'tests' });
+  const first = promptId();
+  assert.equal(boss.notices.length, 0, 'the deputy\'s chat shows a line per prompt, not notices');
+  await call(boss, 'answer_prompt', { prompt: first, decision: 'allow', reason: 'tests' });
+  assert.equal(t.run('deputyOutcome')(first, 'swrkx').decision, 'approved');
+  assert.equal(t.run('deputyOutcome')(first, 'sother'), null);
   t.arm(cell, 'r3', t.card(cell, 'r3'));
   await t.tick(GRACE);
   await call(boss, 'answer_prompt', { prompt: promptId(), decision: 'deny', reason: 'not now' });
   t.arm(cell, 'r4', t.card(cell, 'r4', 'permission', { tool_name: 'Bash', input: { command: 'git push' } }));
   await t.tick(GRACE);
+  const pushed = promptId();
   await t.tick(3 * 60_000);
-  assert.match(boss.notices.at(-1), /^Gave back for "swrkx": Bash: git push/);
+  assert.equal(t.run('deputyOutcome')(pushed).decision, 'left');
   // Last: once the deputy answers a question there, that session's prompts stay with the user.
   t.arm(cell, 'r2', t.card(cell, 'r2', 'question', { tool_name: 'AskUserQuestion', input: { questions: [{ question: 'Which db?' }] } }));
   await t.tick(GRACE);
@@ -558,6 +562,8 @@ test('every decision is logged with the session it was for, and told in the depu
   assert.deepEqual([...log.map(e => e.decision)], ['approved', 'declined', 'left', 'answered']);
   assert.ok(log.every(e => e.session === 'swrkx' && e.name === 'swrkx'));
   assert.match(log[0].what, /cargo test/);
+  assert.equal(log[0].prompt, first);
+  assert.equal(log[2].prompt, pushed);
   assert.equal(log[0].reason, 'tests');
   assert.deepEqual(JSON.parse(JSON.stringify(log[3].answers)), [{ q: 'Which db?', a: 'Postgres' }]);
   assert.match(log[2].what, /git push/);
@@ -687,4 +693,87 @@ test('a command line marks its cell and its prompt is not taken for the user', (
   assert.match(launch, /launched: true/);
   assert.match(launch, /cell\.launchPrompt = r\.prompt\.trim\(\)/);
   assert.match(appSource, /text !== this\.launchPrompt\) this\.lastUserText = text/);
+});
+
+// ---------- the deputy's live view, its one-line chat and its back-from-AFK card ----------
+
+test('the live view lists what the deputy is deciding, what counts down to it and what it gave back', async () => {
+  const { t, boss, cell, call, promptId } = setup();
+  const state = () => t.run('deputyViewState')();
+  t.arm(cell, 'r1', t.card(cell));
+  let st = state();
+  assert.equal(st.watching, 1, 'the worker; never the deputy itself');
+  assert.equal(st.next.length, 1);
+  assert.equal(st.next[0].due, t.now + GRACE);
+  await t.tick(GRACE);
+  st = state();
+  assert.equal(st.next.length, 0);
+  assert.deepEqual([...st.deciding.map(x => x.key)], [promptId()]);
+  await call(boss, 'answer_prompt', { prompt: promptId(), decision: 'leave', reason: 'not sure' });
+  st = state();
+  assert.equal(st.deciding.length, 0);
+  assert.equal(st.back.length, 1);
+  assert.match(st.back[0].card.deputyLeftWhy, /not sure/);
+  assert.equal(st.counts.left, 1);
+  assert.equal(t.run('deputyWhat')(cell, st.back[0].card), 'Bash: cargo test');
+  // Answered by the user: it drops off.
+  cell.pending.delete('r1');
+  assert.equal(state().back.length, 0);
+  // Counted since the AFK began when the user is away.
+  t.app.afk = { until: null, since: t.now + 1 };
+  assert.equal(state().counts.left, undefined);
+});
+
+test('a briefing becomes one line: what it asks about, from the prompt while it waits and from its own text after', async () => {
+  const { t, cell } = setup();
+  t.arm(cell, 'r1', t.card(cell, 'r1', 'permission', { tool_name: 'Bash', input: { command: 'npm run build\nnpm test' } }));
+  await t.tick(GRACE);
+  const sent = t.sent.at(-1).text;
+  const body = sent.slice(sent.indexOf('\n\n') + 2);
+  const id = /Prompt id: (p\w{4})/.exec(body)[1];
+  const what = t.run('deputyBriefingWhat');
+  assert.equal(what(body, id), 'Bash: npm run build');
+  t.run('deputy').prompts.clear(); // as after a restart: only the text is left
+  assert.equal(what(body, id), 'Bash: npm run build');
+  // Cut short: the tool's name at least.
+  assert.equal(what(body.replace(/"command":[^\n]*\n/, '"command": "x\n'), null), 'Bash');
+  const q = t.make({ hqId: 'sques' });
+  t.arm(q, 'q1', t.card(q, 'q1', 'question', { tool_name: 'AskUserQuestion', input: { questions: [{ question: 'Which `db`?' }, { question: 'Port?' }] } }));
+  await t.tick(GRACE);
+  const qText = t.sent.at(-1).text;
+  t.run('deputy').prompts.clear();
+  assert.equal(what(qText, null), 'Which `db`? (+1 more)');
+  const p = t.make({ hqId: 'splan' });
+  t.arm(p, 'x1', t.card(p, 'x1', 'plan', { tool_name: 'ExitPlanMode', input: { plan: 'do it' } }));
+  await t.tick(GRACE);
+  assert.equal(what(t.sent.at(-1).text, null), 'Plan approval');
+});
+
+test('when HQ\'s AFK ends, the deputy gets one card on what it did, and the view shows it until dismissed', async () => {
+  const { t, boss, cell, call, promptId } = setup();
+  const appended = [];
+  boss.append = el => appended.push(el);
+  let unread = 0;
+  boss.markUnread = () => unread++;
+  t.run('setAfk')(null, Infinity);
+  t.arm(cell, 'r1', t.card(cell));
+  await t.tick(GRACE);
+  await call(boss, 'answer_prompt', { prompt: promptId(), decision: 'deny', reason: 'pushes to prod' });
+  t.arm(cell, 'r2', t.card(cell, 'r2'));
+  await t.tick(GRACE);
+  await call(boss, 'answer_prompt', { prompt: promptId(), decision: 'leave', reason: 'unsure' });
+  t.run('setAfk')(null, 0);
+  assert.equal(appended.length, 1);
+  assert.equal(unread, 1);
+  const card = text(appended[0]);
+  assert.match(card, /Your deputy while you were away/);
+  assert.match(card, /1 declined · 1 gave back/);
+  assert.match(card, /Waiting for you \(1\)/);
+  assert.match(card, /pushes to prod/);
+  assert.ok(t.run('deputy').away);
+  // Nothing done: no card.
+  await t.tick(1000);
+  t.run('setAfk')(null, Infinity);
+  t.run('setAfk')(null, 0);
+  assert.equal(appended.length, 1);
 });

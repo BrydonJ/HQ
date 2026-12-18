@@ -137,6 +137,7 @@ function syncAfk() {
     else if (!on && cell.afkLog.length && !cell.afkDigested) afkDigest(cell); // ended while HQ was closed
     cell.renderAfk();
   }
+  deputyAfkChanged(); // the deputy's back-from-AFK card, before an AFK-made deputy stops being one
   afkDeputyEnd();
   const any = !!app.afk || app.cells.some(c => c.afk);
   if (any && !afkTimer) afkTimer = setInterval(syncAfk, AFK_TICK_MS);

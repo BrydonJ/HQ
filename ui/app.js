@@ -482,6 +482,8 @@ class Cell {
     this.waitBtn = el.querySelector('.act-waiting');
     this.waitEl = el.querySelector('.waiting-view');
     this.waitBody = el.querySelector('.wv-body');
+    this.deputyEl = el.querySelector('.deputy-view'); // the deputy's live view (deputy.js), in place of its chat
+    this.deputyChat = false;       // the user switched the deputy's cell to its chat
     this.loader = null;            // the waiting view's current loader, a fresh one each time the view opens
     this.composerEl = el.querySelector('.composer');
     // The tray: the docked sessions this one started, listed above the composer (in the waiting view
@@ -2027,6 +2029,7 @@ class Cell {
     this.syncWaitingBusy();
     this.renderProgress();
     this.renderContext(); // the button waits while a turn runs
+    if (app.deputy) deputyViewSync(); // a prompt here may come and go from the deputy's view, and its own card shows its chat
     updateSummary();
   }
 
@@ -4053,12 +4056,16 @@ class Cell {
     const isDeputy = !!app.deputy && app.deputy === this.hqId;
     this.el.classList.toggle('is-deputy', isDeputy);
     if (isDeputy && !this.deputyBadge) {
-      this.deputyBadge = h('span', { class: 'deputy-badge', text: 'Deputy', title: 'Your deputy: answers prompts from the other sessions (right-click the header to stop)' });
+      // A button: it switches the cell between the deputy's live view and its chat (deputy.js).
+      this.deputyBadge = h('button', { class: 'deputy-badge', type: 'button', text: 'Deputy', title: 'Your deputy',
+        onclick: e => { e.stopPropagation(); deputyToggleChat(this); } });
+      this.deputyBadge.addEventListener('dblclick', e => e.stopPropagation()); // not the header's maximize
       this.titleEl.after(this.deputyBadge);
     } else if (!isDeputy && this.deputyBadge) {
       this.deputyBadge.remove();
       this.deputyBadge = null;
     }
+    if (isDeputy || this.el.classList.contains('dv-on')) deputyViewSync();
     const until = afkUntil(this);
     this.afkBtn.classList.toggle('on', until > 0);
     this.afkBtn.classList.toggle('never', this.afk === false);
