@@ -18,7 +18,7 @@ const hermes = {
 
 // HQ's one-sentence mode, which Hermes lacks: hermes.rs sends /1s as the skill's own text, and while it is
 // on every prompt trails this reminder (hermes.rs ONE_SENTENCE_HINT, which also cuts it out of history).
-const ONE_SENTENCE_HINT = '(HQ: one-sentence mode is on: reply in one sentence, two only if the question has two parts, under 40 words of prose, with no preamble, recap or offer. Code, command output and lists the user asked for don\'t count.)';
+const ONE_SENTENCE_HINT = '(HQ: one-sentence mode is on: reply in one sentence, two only if the question has two parts, under 40 words of prose, with no preamble, recap or offer. Several separate items go in a bullet list, bold name first, 15 words or fewer each. Code, command output and lists the user asked for don\'t count.)';
 const ONE_SENTENCE_PREFIX = '(HQ: one-sentence mode';
 const HERMES_OWN_COMMANDS = [
   { name: '1s', argumentHint: "[question, or 'off' to stop]", description: 'One-sentence replies from now on (HQ)' },
