@@ -275,10 +275,13 @@ Everything HQ does, in detail. New to HQ? Start with the [README](../README.md).
     biggest one. A session you collapse or close hands its space to a neighbour that shares a
     whole edge with it, its starter first; otherwise the space stays empty and is marked.
     **Fill gaps** grows sessions into empty space beside them, and **Auto arrange** lays every
-    open session out again in even rows. Places are kept across restarts.
+    open session out again in even rows. **Equal sizes** gives every open session the same size
+    and keeps each where it is; sessions wound round each other are laid out again as Auto arrange
+    does. Places are kept across restarts.
   - **By project: rows** or **By project: columns**: one row (or column) per project, its
     sessions side by side. A started session sits with its starter's project. Drag the gaps to
-    resize, double-click one to even out; drag a header to move a session within its own row.
+    resize, double-click one to even out, or pick **Equal sizes** to even out the whole board;
+    drag a header to move a session within its own row.
     The arrow on a row's label folds it down to its sessions' headers.
   - Pinned orchestrator columns take the board while any is open, whichever layout is picked.
 - **Orchestrator columns:** the pin button in the cell header pins a session as an

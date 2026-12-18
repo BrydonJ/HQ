@@ -6,7 +6,7 @@ const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, '../ui/tiles.js'), 'utf8');
 
 const t = vm.createContext({});
-vm.runInContext(`${source}\nthis.api = { TILE_COLS, TILE_ROWS, TILE_MINW, TILE_MINH, sanitizeTile, tileFits, tileFindFree, tilePlace, tileAbsorb, tileFill, tileRows, tileMoveEdge, tileGaps, tileOverlap, tileDock, tileValid };`, t);
+vm.runInContext(`${source}\nthis.api = { TILE_COLS, TILE_ROWS, TILE_MINW, TILE_MINH, sanitizeTile, tileFits, tileFindFree, tilePlace, tileAbsorb, tileFill, tileRows, tileMoveEdge, tileGaps, tileOverlap, tileDock, tileValid, tileEven };`, t);
 const T = t.api;
 const plain = v => JSON.parse(JSON.stringify(v));
 const BIG = { w: 80, h: 40 };   // a unit on a 1920 x 960 board
@@ -204,5 +204,43 @@ test('random docks never overlap and never break the minimum size', () => {
     const id = ids[rnd(6)], tg = rnd(7) === 6 ? null : ids[rnd(6)];
     const out = T.tileDock(rects, id, tg, 'lrtb'[rnd(4)]);
     if (out) { assert.ok(T.tileValid(out)); assert.equal(Object.keys(out).length, 6); rects = out; }
+  }
+});
+
+test('equal sizes: three uneven sessions side by side come out 8/8/8', () => {
+  const r = T.tileEven({ a: { x: 0, y: 0, w: 4, h: 24 }, b: { x: 4, y: 0, w: 14, h: 24 }, c: { x: 18, y: 0, w: 6, h: 24 } });
+  assert.deepEqual(plain(r), { a: { x: 0, y: 0, w: 8, h: 24 }, b: { x: 8, y: 0, w: 8, h: 24 }, c: { x: 16, y: 0, w: 8, h: 24 } });
+});
+
+test('equal sizes keeps the arrangement: two on top, one below', () => {
+  const r = T.tileEven({ a: { x: 0, y: 0, w: 5, h: 16 }, b: { x: 5, y: 0, w: 19, h: 16 }, c: { x: 0, y: 16, w: 24, h: 8 } });
+  assert.deepEqual(plain(r), { a: { x: 0, y: 0, w: 12, h: 12 }, b: { x: 12, y: 0, w: 12, h: 12 }, c: { x: 0, y: 12, w: 24, h: 12 } });
+});
+
+test('equal sizes evens a stack beside a tall session, and shares out empty space', () => {
+  const r = T.tileEven({ a: { x: 0, y: 0, w: 10, h: 24 }, b: { x: 10, y: 0, w: 8, h: 4 }, c: { x: 10, y: 4, w: 8, h: 14 } });
+  assert.deepEqual(plain(r), { a: { x: 0, y: 0, w: 12, h: 24 }, b: { x: 12, y: 0, w: 12, h: 12 }, c: { x: 12, y: 12, w: 12, h: 12 } });
+});
+
+test('equal sizes gives up on sessions wound round each other, and on too many in a line', () => {
+  const pinwheel = { a: { x: 0, y: 0, w: 16, h: 8 }, b: { x: 16, y: 0, w: 8, h: 16 }, c: { x: 8, y: 16, w: 16, h: 8 }, d: { x: 0, y: 8, w: 8, h: 16 }, e: { x: 8, y: 8, w: 8, h: 8 } };
+  assert.equal(T.tileEven(pinwheel), null);
+  const many = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`c${i}`, { x: (i % 8) * 3, y: i < 8 ? 0 : 3, w: 3, h: 3 }]));
+  assert.ok(T.tileEven(many), 'eight across with one below still fits');
+  const nine = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`c${i}`, { x: i * 2, y: 0, w: 2, h: 24 }]));
+  assert.equal(T.tileEven(nine), null);
+  assert.deepEqual(plain(T.tileEven({})), {});
+});
+
+test('equal sizes never overlaps on random boards it accepts', () => {
+  let seed = 7;
+  const rnd = n => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  let rects = board([3, 3]);
+  const ids = Object.keys(rects);
+  for (let i = 0; i < 300; i++) {
+    const out = T.tileDock(rects, ids[rnd(6)], rnd(7) === 6 ? null : ids[rnd(6)], 'lrtb'[rnd(4)]);
+    if (out) rects = out;
+    const even = T.tileEven(rects);
+    if (even) { assert.ok(T.tileValid(even)); assert.equal(Object.keys(even).length, 6); }
   }
 });

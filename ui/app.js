@@ -6569,6 +6569,13 @@ function buildSessionMenu(menuEl, cell) {
     icon(cell.win ? 'screen-normal' : 'link-external'), h('span', { class: 'menu-main' },
       h('span', { class: 'name', text: cell.win ? "Put back in HQ's window" : 'Pop out into its own window' }),
       h('span', { class: 'desc', text: cell.win ? 'Or close its window' : "Or drag its header out of HQ's window" }))));
+  // The whole board's sizes, here too so it is a right-click away (layout.js).
+  if (app.cells.filter(c => !c.collapsed && !c.win).length > 1) {
+    menuEl.append(h('button', { class: 'menu-item', onclick: () => { closeMenu(); evenSizes(); } },
+      icon('split-horizontal'), h('span', { class: 'menu-main' },
+        h('span', { class: 'name', text: 'Equal sizes' }),
+        h('span', { class: 'desc', text: 'Give every open session the same size, keeping where it is' }))));
+  }
   if (cell.remoteOffered()) {
     menuEl.append(h('div', { class: 'menu-title', text: 'Remote Control' }));
     cell.buildRemoteMenu(menuEl);

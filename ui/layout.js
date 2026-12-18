@@ -11,6 +11,8 @@
 //   (or full-width) half, or into empty space to move it there; drag a cell's edges or corners to resize it (cells sharing that edge follow).
 //   A new cell takes empty space or half of its starter; a cell that leaves gives its space to a
 //   neighbour. Fill gaps and Auto arrange tidy the board.
+// Equal sizes (the layout menu, or right-click a header) evens out every open cell in any view,
+// keeping where each one is (evenSizes).
 // - By project, in rows ('rows') or columns ('cols'): one lane per project (a started session wears
 //   its starter's project), its cells side by side, with splitters between lanes and between cells.
 //   A row folds down to its headers. Cells move within their own lane.
@@ -389,6 +391,28 @@ function autoArrange() {
   saveState();
 }
 
+/**
+ * Gives every open cell an equal share, keeping the arrangement. In the free layout cells split
+ * the board evenly along the lines between them (tileEven); a layout with no such lines (cells
+ * wound round each other) is laid out afresh, as Auto arrange does. In the other views every
+ * weight goes back to 1, as double-clicking each splitter would.
+ */
+function evenSizes() {
+  const shown = app.cells.filter(c => !c.collapsed && !c.win);
+  if (boardSizes.view === 'free' && !shown.some(c => c.orch)) {
+    const placed = shown.filter(c => c.rect);
+    const rects = tileEven(tileMap(placed));
+    if (!rects) { autoArrange(); return; }
+    for (const c of placed) c.rect = rects[c.hqId];
+  } else {
+    for (const c of app.cells) { c.flexW = 1; c.flexH = 1; c.laneW = 1; }
+    boardSizes.lanes = {};
+    boardSizes.strip = DEFAULT_STRIP;
+  }
+  layout();
+  saveState();
+}
+
 // ---------- By project ----------
 
 /** The lane a cell sits in: its project, or its starter's (Cell.colorCwd). */
@@ -474,7 +498,8 @@ function buildLayoutMenu(menuEl) {
     menuCheck(v === 'rows', 'By project: rows', 'One row per project', () => setBoardView('rows')),
     menuCheck(v === 'cols', 'By project: columns', 'One column per project', () => setBoardView('cols')),
     pinned ? h('div', { class: 'menu-empty', text: 'Orchestrator columns take the board while a session is pinned.' }) : null,
-    v === 'free' && !pinned ? h('div', { class: 'menu-title', text: 'Tidy' }) : null,
+    h('div', { class: 'menu-title', text: 'Tidy' }),
+    item('Equal sizes', 'Give every open session the same size, keeping where it is', 'split-horizontal', evenSizes),
     v === 'free' && !pinned ? item('Fill gaps', 'Grow sessions into the empty space beside them', 'arrow-both', fillGaps) : null,
     v === 'free' && !pinned ? item('Auto arrange', 'Lay every open session out again in even rows', 'layout', autoArrange) : null,
   ].filter(Boolean));
