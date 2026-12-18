@@ -3442,9 +3442,11 @@ class Cell {
     const picks = questions.map(() => new Set());
     const others = [];
     let focusedQ = 0; // the question the number keys answer
-    const focusQuestion = i => {
+    const focusQuestion = (i, reveal) => {
       focusedQ = i;
       blocks.forEach((b, k) => b.classList.toggle('qfocus', questions.length > 1 && k === i));
+      // Moved on by an answer: bring the next question into the list's own scroll, if it is below it.
+      if (reveal && blocks[i].scrollIntoView) blocks[i].scrollIntoView({ block: 'nearest' });
     };
     // After a single-choice answer the number keys move on to the next question that has none yet.
     const nextOpen = qi => {
@@ -3466,7 +3468,7 @@ class Cell {
           }
           buttons.forEach(btn => btn.classList.toggle('selected', picks[qi].has(btn.dataset.label)));
           if (!q.multiSelect && questions.length === 1) submit();
-          else if (!q.multiSelect) focusQuestion(nextOpen(qi));
+          else if (!q.multiSelect) focusQuestion(nextOpen(qi), true);
         });
         b.dataset.label = opt.label;
         return b;
@@ -3494,7 +3496,8 @@ class Cell {
       this.answer(requestId, { behavior: 'allow', updatedInput: { ...input, answers } });
     };
     const skip = () => this.answer(requestId, { behavior: 'deny', message: 'The user declined to answer.' });
-    const card = h('div', { class: 'prompt' }, blocks,
+    // The questions scroll in a list of their own, so Submit and Skip stay in view however many wait.
+    const card = h('div', { class: 'prompt' }, h('div', { class: 'qlist' }, blocks),
       h('div', { class: 'actions' },
         h('button', { class: 'btn primary', onclick: submit }, 'Submit'),
         h('button', { class: 'btn', onclick: skip }, 'Skip')));

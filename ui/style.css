@@ -872,6 +872,11 @@ body:not(.fade-buttons):not(.hover-buttons) .cell.wm-on .cell-head:hover > .icon
 .prompts > .prompt:only-child { display: flex; flex-direction: column; min-height: 0; }
 .prompts > .prompt:only-child > * { flex: none; }
 .prompts > .prompt:only-child > pre, .prompts > .prompt:only-child > .preview { flex: 0 1 auto; min-height: 3.5em; max-height: 9em; }
+/* A question card's questions are its preview: they take the room left and scroll, so Submit and Skip
+   under them stay in view however many questions wait. */
+.prompts > .prompt:only-child > .qlist { flex: 0 1 auto; min-height: 4.5em; overflow-y: auto; overscroll-behavior: contain; }
+/* Never clip a lone card where nothing scrolls: in a cell too short even for its fixed parts, the card scrolls. */
+.prompts > .prompt:only-child { overflow-y: auto; }
 /* A lone permission card puts its choices side by side, so the command gets the height. */
 .prompts > .prompt[data-kind="permission"]:only-child .choices { flex-direction: row; }
 .prompts > .prompt[data-kind="permission"]:only-child .choices { flex-wrap: nowrap; }
@@ -881,6 +886,7 @@ body:not(.fade-buttons):not(.hover-buttons) .cell.wm-on .cell-head:hover > .icon
 .prompts > .prompt[data-kind="permission"]:only-child .choice:first-child, .prompts > .prompt[data-kind="permission"]:only-child .choice:last-child { flex-shrink: 0; }
 /* Several cards share the prompts' own scroll, so each preview stays short. */
 .prompts > .prompt:not(:only-child) > pre, .prompts > .prompt:not(:only-child) > .preview { max-height: 7.5em; }
+.prompts > .prompt:not(:only-child) > .qlist { max-height: 18em; overflow-y: auto; overscroll-behavior: contain; }
 .prompt-title { display: flex; align-items: flex-start; gap: 6px; }
 .prompt-title .pt-main { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .prompt-grow { flex: none; margin: -3px -4px 0 0; }
