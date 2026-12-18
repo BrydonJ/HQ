@@ -226,6 +226,43 @@ function tileGaps(rects) {
   return out;
 }
 
+/**
+ * Equal sizes, keeping the arrangement: the board is cut along lines no cell crosses (side by
+ * side first, then one above another), each part gets an even share, and each part is cut the same
+ * way in turn. Empty space is shared out too. Returns new rectangles, or null when a group of cells
+ * has no such line (cells wound round each other) or a share would fall below the minimum size;
+ * `rects` is unchanged. 24 units do not always split evenly, so 5 in a row come out 5/5/5/5/4.
+ */
+function tileEven(rects) {
+  const out = {};
+  const groups = (ids, lo, sz) => {
+    const sorted = [...ids].sort((a, b) => rects[a][lo] - rects[b][lo]);
+    const parts = [];
+    let end = -1;
+    for (const id of sorted) {
+      if (rects[id][lo] >= end) parts.push([]);
+      parts[parts.length - 1].push(id);
+      end = Math.max(end, rects[id][lo] + rects[id][sz]);
+    }
+    return parts;
+  };
+  const place = (ids, box) => {
+    if (ids.length === 1) { out[ids[0]] = box; return true; }
+    for (const [lo, sz, min] of [['x', 'w', TILE_MINW], ['y', 'h', TILE_MINH]]) {
+      const parts = groups(ids, lo, sz);
+      if (parts.length < 2) continue;
+      const shares = tileShares(box[sz], parts.length);
+      if (shares.some(s => s < min)) return false;
+      let at = box[lo];
+      return parts.every((p, i) => { const b = { ...box, [lo]: at, [sz]: shares[i] }; at += shares[i]; return place(p, b); });
+    }
+    return false;
+  };
+  const ids = Object.keys(rects);
+  if (!ids.length) return {};
+  return place(ids, { x: 0, y: 0, w: TILE_COLS, h: TILE_ROWS }) && tileValid(out) ? out : null;
+}
+
 /** Whether every rectangle is on the grid, at least the minimum size, and clear of the others. */
 function tileValid(rects) {
   const keys = Object.keys(rects);
