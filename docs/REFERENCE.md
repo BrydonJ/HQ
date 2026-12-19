@@ -108,9 +108,13 @@ Everything HQ does, in detail. New to HQ? Start with the [README](../README.md).
   - The ring fills toward the auto-compact point and turns from green to red as it nears it
     (toward the end of the window when auto-compact is off). The number is the share of the
     whole window, the same one `/context` shows.
+  - The ring moves as soon as each request starts. After the first reply HQ asks Claude for the
+    window size and auto-compact point by itself, so the ring is right without a hover.
   - Hover it for the tokens used, the auto-compact point, and what the tokens are made of
-    (system prompt, tools, skills, messages…). HQ asks Claude for that breakdown on hover
-    only, and keeps the answer for 30 seconds.
+    (system prompt, tools, skills, messages…), largest first, each with its share of the
+    window. HQ asks Claude for that breakdown on hover and at the end of each turn; while the
+    popup is open it asks again as the context grows, no more than once every 5 seconds. An
+    answer is kept for 30 seconds while the context's size stays the same.
   - Click it to run `/compact`. Shift+click adds instructions for the summary. While a turn is
     running the button waits. The chat shows "Compacting the conversation…" and then
     "Conversation compacted" (or why it could not).

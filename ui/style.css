@@ -1245,9 +1245,10 @@ body:not(.fade-buttons):not(.hover-buttons) .cell.wm-on .cell-head:hover > .icon
 .ctx-line { display: flex; justify-content: space-between; gap: 8px; color: var(--fg-strong); }
 .ctx-line.muted { color: var(--fg-muted); }
 .ctx-cat { display: flex; align-items: center; gap: 6px; color: var(--fg); }
-.ctx-cat .swatch { width: 8px; height: 8px; border-radius: 2px; flex: none; }
-.ctx-cat .name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ctx-cat .tokens { color: var(--fg-muted); }
+.ctx-swatch { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+.ctx-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ctx-tokens { flex: none; color: var(--fg-muted); }
+.ctx-share { flex: none; min-width: 3.2em; text-align: right; color: var(--fg-faint); font-variant-numeric: tabular-nums; }
 .ctx-sep { border-top: 1px solid var(--border); margin: 5px 0; }
 .ctx-hint { color: var(--fg-faint); font-size: 11px; }
 
