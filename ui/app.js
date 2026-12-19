@@ -421,7 +421,7 @@ class Cell {
     this.tasksStale = false;   // the list is a finished one from an earlier prompt
     this.taskProgress = new Map(); // task_id -> latest task_progress of an agent Claude started
     this.stoppingTasks = new Set(); // task ids a stop_task was sent for and not yet answered
-    this.ctx = { tokens: null, window: null, info: null, infoAt: 0, loading: null, model: null }; // context window use
+    this.ctx = { tokens: null, window: null, info: null, infoAt: 0, infoTokens: null, loading: null, model: null, timer: 0, failed: false }; // context window use
     this.cache = null;         // { at, ttl } (ms): when the last request read or wrote the prompt cache, and how long it lives
     this.compacting = false;   // a compaction is running (the CLI's status 'compacting')
     this.wrapUp = null;        // the plan's limit was hit mid-turn and Claude is finishing on the wrap-up allowance: { credits }
@@ -2754,6 +2754,8 @@ class Cell {
     if (this.status !== 'running') this.setStatus('running');
     if (ev.type === 'message_start') {
       this.live = { msgId: ev.message && ev.message.id, blocks: new Map() };
+      // The request's size is known as soon as it starts, long before its first block completes.
+      if (ev.message) this.noteUsage({ message: ev.message });
     } else if (ev.type === 'content_block_start' && this.live) {
       const type = ev.content_block && ev.content_block.type;
       if (type === 'text') {
@@ -3210,6 +3212,8 @@ class Cell {
     const lost = this.lastSent;
     this.lastSent = null;
     this.proc = null;
+    clearTimeout(this.ctx.timer); // nothing is left to ask
+    this.ctx.timer = 0;
     this.procHosted = false;
     for (const resolve of this.controls.values()) resolve(null);
     this.controls.clear();
@@ -3573,6 +3577,7 @@ class Cell {
     this.settleTools();
     this.drawProgress();
     this.renderContext();
+    if (this.ctx.tokens != null && !this.ctx.info) this.scheduleContextRefresh(); // a resumed session: the ring learns its window
     this.stickToBottom = prevStick;
     this.setTitle(this.title);
     saveState(); // keeps a title recovered from the transcript
@@ -3706,7 +3711,11 @@ class Cell {
     this.ctx.stale = false;
     if (msg.model) this.ctx.model = msg.model;
     this.noteCache(m, u);
-    if (!this.replaying) this.renderContext();
+    if (this.replaying) return;
+    this.renderContext();
+    // The details follow the conversation while they are on screen, and are read once so the ring knows
+    // the auto-compact point without a hover.
+    if (ctxPopCell === this || !this.ctx.info) this.scheduleContextRefresh();
   }
 
   // ---------- prompt cache age ----------
@@ -3773,6 +3782,7 @@ class Cell {
     if (tokens > this.cost.procTokens) this.cost.tokens += tokens - this.cost.procTokens;
     this.cost.procTokens = Math.max(tokens, this.cost.procTokens);
     this.renderContext();
+    if (!this.replaying) this.scheduleContextRefresh(); // a finished turn: the next hover finds the details current
   }
 
   renderMeta() {
@@ -3803,12 +3813,16 @@ class Cell {
     if (ctxPopCell === this) renderContextPop();
   }
 
-  /** Asks Claude for the breakdown. The reply is large, so it is asked for on hover only, and kept for 30 seconds. */
+  /**
+   * Asks Claude for the breakdown. The reply is large, so it is asked for on hover, at the end of a turn and,
+   * while the popup is open, as the context grows. An answer is kept for 30 seconds while the context's size
+   * stays the same.
+   */
   async refreshContext(force) {
     const c = this.ctx;
     if (this.proc == null) return null;
     if (c.loading) return c.loading;
-    if (!force && Date.now() - c.infoAt < CONTEXT_INFO_TTL_MS) return null;
+    if (!force && c.info && c.infoTokens === c.tokens && Date.now() - c.infoAt < CONTEXT_INFO_TTL_MS) return null;
     c.loading = (async () => {
       const reply = await withTimeout(this.control({ subtype: 'get_context_usage', detail: 'summary' }), 15000);
       const r = reply && reply.subtype === 'success' && reply.response;
@@ -3817,6 +3831,10 @@ class Cell {
         c.infoAt = Date.now();
         if (c.stale && c.info.total != null) { c.tokens = c.info.total; c.stale = false; }
         if (c.info.max) c.window = c.info.max;
+        c.infoTokens = c.tokens;
+        c.failed = false;
+      } else {
+        c.failed = true; // no answer (an agent without the request, say): only a hover asks again
       }
     })().catch(() => {}).finally(() => {
       c.loading = null;
@@ -3824,6 +3842,17 @@ class Cell {
     });
     this.renderContext();
     return c.loading;
+  }
+
+  /** Reads the breakdown again soon, but no more than once every few seconds however fast the context changes. */
+  scheduleContextRefresh() {
+    const c = this.ctx;
+    if (this.proc == null || c.timer || (c.failed && ctxPopCell !== this)) return;
+    const wait = Math.max(0, c.infoAt + CONTEXT_INFO_MIN_MS - Date.now());
+    c.timer = setTimeout(() => {
+      c.timer = 0;
+      this.refreshContext(false);
+    }, wait);
   }
 
   /** `/compact` is a local command, so it goes in as a prompt (a plain string). The CLI has no compact control request. */
@@ -4366,6 +4395,7 @@ function sanitizeMcp(servers) {
 // ======================================================================================
 
 const CONTEXT_INFO_TTL_MS = 30 * 1000;
+const CONTEXT_INFO_MIN_MS = 5 * 1000; // the shortest gap between two reads that nobody hovered for
 const ctxPop = $('#context-pop');
 let ctxPopCell = null;
 let ctxHideTimer = null;
@@ -4412,9 +4442,17 @@ function sanitizeContext(r) {
     threshold: num(r.autoCompactThreshold),
     autoCompact: r.isAutoCompactEnabled !== false,
     model: typeof r.model === 'string' ? r.model : '',
+    // Largest share of the context first.
     categories: (Array.isArray(r.categories) ? r.categories : []).filter(c => c && c.kind === 'used' && Number.isFinite(c.tokens) && c.tokens > 0)
-      .map(c => ({ name: String(c.name), tokens: c.tokens, color: CONTEXT_COLORS[String(c.color || '').split('_')[0].toLowerCase()] || 'var(--fg-muted)' })),
+      .map(c => ({ name: String(c.name || ''), tokens: c.tokens, color: CONTEXT_COLORS[String(c.color || '').split('_')[0].toLowerCase()] || 'var(--fg-muted)' }))
+      .sort((a, b) => b.tokens - a.tokens),
   };
+}
+
+/** A row's share of the window: whole percents, with one decimal below 1% so small rows do not all read 0%. */
+function shareText(tokens, max) {
+  const p = (tokens / max) * 100;
+  return p >= 1 || p === 0 ? String(Math.round(p)) : p.toFixed(1);
 }
 
 function renderContextPop() {
@@ -4434,8 +4472,10 @@ function renderContextPop() {
     if (info.threshold > 0 || !info.autoCompact) parts.push(h('div', { class: 'ctx-line muted' }, h('span', { text: info.autoCompact ? `Auto-compact at ${formatTokens(info.threshold)}` : 'Auto-compact off' })));
     if (info.categories.length) {
       parts.push(h('div', { class: 'ctx-sep' }));
+      // Its own class names: the page's `.swatch` and `.tokens` (the colour menu, the token usage dialog) would size these.
       for (const cat of info.categories) {
-        parts.push(h('div', { class: 'ctx-cat' }, h('span', { class: 'swatch', style: `background:${cat.color}` }), h('span', { class: 'name', text: cat.name }), h('span', { class: 'tokens', text: formatTokens(cat.tokens) })));
+        parts.push(h('div', { class: 'ctx-cat' }, h('span', { class: 'ctx-swatch', style: `background:${cat.color}` }), h('span', { class: 'ctx-name', text: cat.name }),
+          h('span', { class: 'ctx-tokens', text: formatTokens(cat.tokens) }), max ? h('span', { class: 'ctx-share', text: `${shareText(cat.tokens, max)}%` }) : null));
       }
     }
   } else if (cell.proc != null) {
