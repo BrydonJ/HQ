@@ -67,7 +67,7 @@ test('coming back after a while moves where you left off; reading on does not', 
 
 // ---------- which task each message belongs to (Cell.trackTaskCall, taskEntries) ----------
 
-const appSource = fs.readFileSync(path.join(__dirname, '../ui/app.js'), 'utf8');
+const appSource = fs.readFileSync(path.join(__dirname, '../ui/app.js'), 'utf8').replace(/\r\n/g, '\n'); // a Windows checkout has CRLF
 const slice = (from, to) => appSource.slice(appSource.indexOf(from), appSource.indexOf(to, appSource.indexOf(from)));
 const methods = slice('  taskItems() {', '  /** TaskCreate\'s result names the new task');
 
