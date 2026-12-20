@@ -3303,6 +3303,7 @@ class Cell {
     this.lastTurnOk = m.subtype === 'success' && !m.is_error;
     this.settleTools();
     this.pruneTaskProgress();
+    this.trimLiveChat();
     for (const id of [...this.pending.keys()]) this.dropPrompt(id); // a finished turn has nothing left to approve
     if (m.is_error && m.subtype !== 'error_during_execution') {
       const detail = m.result || (m.errors && m.errors.join('\n')) || m.subtype;
@@ -3758,6 +3759,34 @@ class Cell {
     return last;
   }
 
+  /**
+   * A restored chat holds at most a transcript chunk, but a live one used to grow for as long as the session ran,
+   * and a session left working all day (an orchestrator, say) kept every message on the page. At the end of a turn,
+   * once the chat holds more than LIVE_ITEMS_MAX messages, the oldest whole turns give way to "Load earlier", which
+   * reads them back from the transcript. It cuts at a prompt, so no turn is split and the transcript can be read
+   * back up to that prompt's time; and only while you are at the bottom, so nothing moves under what you are reading.
+   */
+  trimLiveChat() {
+    const m = this.msgs;
+    if (this.replaying || m.childElementCount <= LIVE_ITEMS_MAX || !(this.stickToBottom || this.chatHidden)) return;
+    const kids = m.children;
+    // A prompt: yours, one via HQ, or one the deputy was given (a folded row).
+    const isCut = el => (el.classList.contains('user') || el.classList.contains('deputy-row')) && Number(el.dataset.ts) > 0;
+    const from = kids.length - LIVE_ITEMS_KEEP;
+    let cut = null;
+    for (let i = from; i < kids.length && !cut; i++) if (isCut(kids[i])) cut = kids[i];
+    for (let i = from - 1; i > 0 && !cut; i--) if (isCut(kids[i])) cut = kids[i]; // one long turn: keep more, but still cut
+    if (!cut) return;
+    while (m.firstChild && m.firstChild !== cut) m.firstChild.remove();
+    // The calls of the turns that went: nothing answers them now, and their entries held the removed messages.
+    for (const [id, t] of this.tools) if (!this.openTools.has(id) && !t.item.isConnected) this.tools.delete(id);
+    const until = Number(cut.dataset.ts);
+    this.historyUntil = this.historyUntil ? Math.min(this.historyUntil, until) : until;
+    this.historyStart = TRIMMED_HISTORY;
+    m.prepend(this.earlierNote());
+    this.scheduleScroll();
+  }
+
   earlierNote() {
     const button = h('button', { class: 'btn', text: 'Load earlier' });
     const note = h('div', { class: 'item notice' }, 'Earlier messages of this session are not shown. ', button);
@@ -3772,15 +3801,28 @@ class Cell {
 
   /** Draws the part of the transcript before the one shown, above it, and keeps the view where it was. */
   async loadEarlier() {
+    const read = before => invoke(TRANSCRIPT_COMMANDS[this.backend], { sessionId: this.sessionId, cwd: this.cwd, before });
+    // A trimmed live chat reads back from the transcript's end, up to the first message it still shows.
     let chunk;
     try {
-      chunk = await invoke(TRANSCRIPT_COMMANDS[this.backend], { sessionId: this.sessionId, before: this.historyStart });
+      chunk = await read(this.historyStart === TRIMMED_HISTORY ? null : this.historyStart);
     } catch (err) {
       this.notice(`Could not load earlier history: ${err}`, true);
       return;
     }
-    let lines = Array.isArray(chunk.lines) ? chunk.lines : [];
-    if (this.historyUntil) lines = lines.filter(l => !(lineTime(l) >= this.historyUntil)); // a hosted session's replay drew those
+    let start = Number(chunk.start) || 0;
+    // historyUntil: a hosted session's replay, or the trimmed chat, drew the lines from then on.
+    const keep = all => (Array.isArray(all) ? all : []).filter(l => !this.historyUntil || !(lineTime(l) >= this.historyUntil));
+    let lines = keep(chunk.lines);
+    // Whole chunks can be newer than that (a long session since): page back to what precedes it.
+    while (!lines.length && start > 0) {
+      let earlier;
+      try { earlier = await read(start); } catch { break; }
+      const next = Number(earlier.start) || 0;
+      if (next >= start) break;
+      start = next;
+      lines = keep(earlier.lines);
+    }
     // Draw into a detached container (items append to this.msgs), then move the result to the top.
     const shown = this.msgs;
     const staging = h('div');
@@ -3808,7 +3850,7 @@ class Cell {
     const before = shown.scrollHeight;
     shown.prepend(...staging.childNodes);
     shown.scrollTop += shown.scrollHeight - before;
-    this.historyStart = Number(chunk.start) || 0;
+    this.historyStart = start;
   }
 
   // ---------- folder missing ----------
@@ -3854,13 +3896,14 @@ class Cell {
     if (!tokens) return;
     this.ctx.tokens = tokens;
     this.ctx.stale = false;
+    const switched = !!(msg.model && this.ctx.model && msg.model !== this.ctx.model);
     if (msg.model) this.ctx.model = msg.model;
     this.noteCache(m, u);
     if (this.replaying) return;
     this.renderContext();
-    // The details follow the conversation while they are on screen, and are read once so the ring knows
-    // the auto-compact point without a hover.
-    if (ctxPopCell === this || !this.ctx.info) this.scheduleContextRefresh();
+    // The ring moves with every request from its usage alone. The details are read while the popup is open,
+    // once so the ring knows the window and the auto-compact point, and again when the model changes them.
+    if (ctxPopCell === this || !this.ctx.info || switched) this.scheduleContextRefresh();
   }
 
   // ---------- prompt cache age ----------
@@ -3927,7 +3970,9 @@ class Cell {
     if (tokens > this.cost.procTokens) this.cost.tokens += tokens - this.cost.procTokens;
     this.cost.procTokens = Math.max(tokens, this.cost.procTokens);
     this.renderContext();
-    if (!this.replaying) this.scheduleContextRefresh(); // a finished turn: the next hover finds the details current
+    // Not read at every turn's end: that asked every session for the whole breakdown after every turn. A hover
+    // reads it (refreshContext), and the ring needs only the window and the auto-compact point, read once.
+    if (!this.replaying && !this.ctx.info) this.scheduleContextRefresh();
   }
 
   renderMeta() {
@@ -3959,8 +4004,8 @@ class Cell {
   }
 
   /**
-   * Asks Claude for the breakdown. The reply is large, so it is asked for on hover, at the end of a turn and,
-   * while the popup is open, as the context grows. An answer is kept for 30 seconds while the context's size
+   * Asks Claude for the breakdown. The reply is large, so it is asked for on hover, once for the ring (its window
+   * and auto-compact point), when the model changes and, while the popup is open, as the context grows. An answer is kept for 30 seconds while the context's size
    * stays the same.
    */
   async refreshContext(force) {
@@ -4486,6 +4531,13 @@ const RESUME_PROMPT = 'HQ restarted to install an update while you were working.
   + 'command still running and any background tasks or agents. Carry on from where you left off: check what finished, '
   + 'rerun what was cut short, and restart any background task you still need.';
 /** When a transcript line was written (ms), or NaN. */
+// A live chat past this many messages drops its oldest turns at the end of a turn, down to about LIVE_ITEMS_KEEP
+// (Cell.trimLiveChat). A full transcript chunk restores to about a thousand, so a restored chat starts below it.
+const LIVE_ITEMS_MAX = 1200;
+const LIVE_ITEMS_KEEP = 800;
+// historyStart after a trim: "Load earlier" reads from the transcript's end, up to historyUntil.
+const TRIMMED_HISTORY = -1;
+
 function lineTime(line) {
   try { return Date.parse(JSON.parse(line).timestamp); } catch { return NaN; }
 }
