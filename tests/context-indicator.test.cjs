@@ -1,4 +1,4 @@
-// The context ring and its popup: they follow the conversation without a hover, the rows come largest
+// The context ring and its popup: they follow the conversation without a hover (and without a full read every turn), the rows come largest
 // first, and every row shows its name. Runs the real code from app.js on stand-ins, and reads style.css.
 'use strict';
 const { test } = require('node:test');
@@ -129,15 +129,41 @@ test('while the popup is open it follows the conversation, at most once every fe
   assert.equal(asked.length, 2, 'the same size is not read again inside 30 seconds');
 });
 
-test('with the popup closed a running turn reads nothing until it ends, then once', async () => {
+test('with the popup closed a turn reads nothing, mid-turn or at its end, once the details are known', async () => {
   const { cell, asked, advance, usage } = harness();
   cell.noteUsage(usage(1000));
   await advance(0);
   for (let i = 2; i < 10; i++) { cell.noteUsage(usage(i * 1000)); await advance(6000); }
   assert.equal(asked.length, 1, 'no reads mid-turn with nothing on screen');
+  assert.equal(cell.ctx.tokens, 9000, 'the ring still moved with every request');
   cell.noteResult({ type: 'result', total_cost_usd: 1, modelUsage: { 'claude-opus-5-5': { contextWindow: 400000, inputTokens: 1 } } });
+  await advance(6000);
+  assert.equal(asked.length, 1, 'the end of a turn asks nothing: every session used to ask after every turn');
+  await cell.refreshContext(false);
+  assert.equal(asked.length, 2, 'a hover reads the details as they are now');
+});
+
+test('a turn that ends before the details are known reads them once', async () => {
+  const { cell, asked, advance } = harness({ answer: () => null });
+  cell.ctx.failed = false;
+  cell.noteResult({ type: 'result', modelUsage: {} });
+  await advance(6000);
+  assert.equal(asked.length, 1);
+});
+
+test('a change of model reads the details again, for its window', async () => {
+  const { cell, asked, advance, usage } = harness();
+  cell.noteUsage(usage(1000));
   await advance(0);
-  assert.equal(asked.length, 2, 'the end of the turn reads the details for the next hover');
+  assert.equal(asked.length, 1);
+  cell.noteUsage(usage(2000));
+  await advance(6000);
+  assert.equal(asked.length, 1, 'same model: nothing to read');
+  const other = usage(3000);
+  other.message.model = 'claude-sonnet-5-5';
+  cell.noteUsage(other);
+  await advance(6000);
+  assert.equal(asked.length, 2, 'read again for the new model');
 });
 
 test('a replayed transcript reads nothing', async () => {

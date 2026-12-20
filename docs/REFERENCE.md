@@ -112,9 +112,10 @@ Everything HQ does, in detail. New to HQ? Start with the [README](../README.md).
     window size and auto-compact point by itself, so the ring is right without a hover.
   - Hover it for the tokens used, the auto-compact point, and what the tokens are made of
     (system prompt, tools, skills, messages…), largest first, each with its share of the
-    window. HQ asks Claude for that breakdown on hover and at the end of each turn; while the
-    popup is open it asks again as the context grows, no more than once every 5 seconds. An
-    answer is kept for 30 seconds while the context's size stays the same.
+    window. HQ asks Claude for that breakdown on hover, and again when the session's model
+    changes; while the popup is open it asks again as the context grows, no more than once
+    every 5 seconds. An answer is kept for 30 seconds while the context's size stays the same.
+    It is not asked for at the end of every turn: the ring follows each request's own usage.
   - Click it to run `/compact`. Shift+click adds instructions for the summary. While a turn is
     running the button waits. The chat shows "Compacting the conversation…" and then
     "Conversation compacted" (or why it could not).
@@ -417,7 +418,10 @@ Everything HQ does, in detail. New to HQ? Start with the [README](../README.md).
     or hidden) and whether it is collapsed, plus the VS Code workspace picked for each
     folder, and AFK (HQ's and each session's own) with what it did so far.
   - On restart, each cell shows its history from Claude's own transcript, newest part first
-    (up to 1500 messages or about 4 MB). **Load earlier** at the top fetches more. Images in
+    (up to 1500 messages or about 4 MB). **Load earlier** at the top fetches more. A session
+    that keeps running grows the same way only so far: at the end of a turn, once its chat
+    holds more than 1200 messages and you are at the bottom, its oldest turns give way to
+    **Load earlier** (down to about 800), so a session left working all day stays light. Images in
     restored history are left out ("[image omitted]"). Collapsed cells draw their history
     when first opened. If the transcript ends in the middle of a turn, the chat says that
     the last turn was interrupted when HQ closed.
