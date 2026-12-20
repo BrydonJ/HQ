@@ -303,7 +303,7 @@ class Cell {
   constructor({ cwd, sessionId = null, model = null, effort = null, title = '', aiTitle = false,
     customTitle = null, renamePending = false, detail, clean, progress = false, fork = false, collapsed = false,
     missing = false, remote = null, bridgeSessionId = null, draft = '', backend = 'claude', resumeAfterUpdate = false, resumeQueued = null, api = false, apiKey = false, afk = null, afkLog = null, launched = false, remoteOwn = false, busySend = null, oneSentence = false,
-    hqId = null, spawnedBy = null, lineage = null, drivenBy = null, deputyLeftIds = null, colorCwd = null, depth = 0, hosted = null, orch = false, group = null, flexW = 1, flexH = 1, rect = null, laneW = 1, popout = null }) {
+    hqId = null, spawnedBy = null, lineage = null, drivenBy = null, deputyLeftIds = null, colorCwd = null, depth = 0, hosted = null, orch = false, group = null, flexW = 1, flexH = 1, rect = null, laneW = 1, popout = null, catchUp = false, bandFolded = false }) {
     this.cwd = cwd;
     // A session a session host kept running while HQ restarted: { id, startedMs }. reattach() connects to it.
     this.hosted = hosted;
@@ -351,7 +351,18 @@ class Cell {
     // Cells saved before the levels had a `clean` flag: true was the prompts-and-replies view,
     // false showed everything. Cells with no flag start at the new default, 2.
     this.detail = [1, 2, 3].includes(detail) ? detail : clean === true ? 3 : clean === false ? 1 : 2;
-    this.progressView = !!progress; // the progress panel over the chat (the checklist button)
+    this.progressView = !!progress; // the task band across the top of the chat (the checklist button)
+    this.bandFolded = !!bandFolded; // the task band shows only its % line and segments, not every task
+    // Catch-up mode (catchup.js): lights the messages being read, or only new ones, and fades the rest.
+    this.catchUp = !!catchUp;
+    this.seenAt = 0;               // the last click, key or wheel in this cell
+    this.lookedAt = 0;             // the last time before that you stepped away: where you left off
+    this.cuMark = 0;               // messages written after this are new
+    this.cuLit = [];               // the messages the focus band lights now
+    this.msgTs = 0;                // the time of the message being drawn, for replayed items' data-ts
+    this.taskGen = 0;              // a new task list counts up, so items keep pointing at the list they were in
+    this.curTask = '';             // "gen:id" of the task in progress: the chat's new items belong to it
+    this.readingTask = '';         // "gen:id" of the task the message being read belongs to (catch-up mode)
     this.wmArmed = false;          // waiting mode: while Claude works, a calm progress view stands in for the chat
     this.wmWorked = false;         // work has been seen since arming (an idle cell arms and waits for it)
     this.wmView = false;           // the waiting view is on screen now (the chat is display:none)
@@ -480,6 +491,7 @@ class Cell {
     this.progressEl = el.querySelector('.progress-panel');
     this.taskEl = this.progressBtn.querySelector('.btn-count');
     this.waitBtn = el.querySelector('.act-waiting');
+    this.catchBtn = el.querySelector('.act-catchup');
     this.waitEl = el.querySelector('.waiting-view');
     this.waitBody = el.querySelector('.wv-body');
     this.deputyEl = el.querySelector('.deputy-view'); // the deputy's live view (deputy.js), in place of its chat
@@ -520,6 +532,7 @@ class Cell {
     this.applyDetail();
     this.applyProgressView();
     this.applyWaitingMode();
+    this.applyCatchUpButton();
     this.applyCollapsed();
     this.applyOrch();
     this.applyGroup();
@@ -578,8 +591,11 @@ class Cell {
     this.detailBtn.addEventListener('click', () => this.setDetail(this.detail % 3 + 1));
     this.progressBtn.addEventListener('click', () => this.setProgressView(!this.progressView));
     this.waitBtn.addEventListener('click', () => this.setWaitingMode(!this.wmArmed));
+    this.catchBtn.addEventListener('click', () => this.setCatchUp(!this.catchUp));
     // Any click or key in the cell counts as the user being here: no waiting-mode offer then (checkWaitNudge).
     for (const type of ['pointerdown', 'keydown']) el.addEventListener(type, () => { this.touchedAt = Date.now(); }, true);
+    // Catch-up mode's "where you left off": a wheel counts too, as reading often is only scrolling.
+    for (const type of ['pointerdown', 'keydown', 'wheel']) el.addEventListener(type, () => catchupTouch(this, Date.now()), { capture: true, passive: true });
     // Done: the big check turns into a chat bubble on hover, and a click shows the chat (as Show chat does).
     el.querySelector('.wv-check').addEventListener('click', () => { if (this.wmDone) this.setWaitingMode(false); });
     wireButtonDrag(el.querySelector('.cell-head'));
@@ -667,6 +683,7 @@ class Cell {
       if (this.chatHidden) return; // a hidden scroller reads as scrolled to the bottom
       const m = this.msgs;
       this.stickToBottom = m.scrollHeight - m.scrollTop - m.clientHeight < 40;
+      if (this.catchUp && !this.cuFrame) this.cuFrame = this.frame(() => { this.cuFrame = 0; catchupScroll(this); });
     });
     this.msgs.addEventListener('click', onLinkClick);
     this.msgs.addEventListener('click', onCodeCopyClick);
@@ -693,7 +710,17 @@ class Cell {
   }
 
   append(node, parent) {
+    if (!parent && node.classList && node.classList.contains('item')) {
+      // When it was written (catch-up mode's "new"), and the task in progress then (the task band's jumps).
+      if (!node.dataset.ts) node.dataset.ts = String(this.replaying && this.msgTs ? this.msgTs : Date.now());
+      if (this.curTask) {
+        node.dataset.task = this.curTask;
+        const n = this.taskNumber(this.curTask);
+        if (n) node.dataset.tn = String(n);
+      }
+    }
     (parent || this.msgs).append(node);
+    if (!parent) catchupAppended(this, node);
     this.scheduleScroll();
     return node;
   }
@@ -933,6 +960,7 @@ class Cell {
     this.detailBtn.classList.toggle('on', this.detail !== app.settings.defaultDetail); // lit when off the default
     this.detailBtn.dataset.level = this.detail;
     this.detailBtn.title = `Showing ${now}. Click to show ${next}.`;
+    if (this.catchUp && this.cuBar) catchupScroll(this); // what is lit depends on which messages show
   }
 
   /** Fades the chat and shows Claude's task list, what it is doing now, and its background work. */
@@ -941,6 +969,23 @@ class Cell {
     this.applyProgressView();
     if (!on) this.scroll();
     saveState();
+  }
+
+  /** Catch-up mode (catchup.js). Turning it on also opens the task band when a task list is under way, so you see which task you are reading. */
+  setCatchUp(on) {
+    this.catchUp = on;
+    if (on && !this.progressView && this.taskItems().length && !this.tasksStale) this.setProgressView(true);
+    this.applyCatchUpButton();
+    if (on) catchupStart(this);
+    else catchupApply(this);
+    this.renderProgress();
+    saveState();
+  }
+
+  applyCatchUpButton() {
+    this.catchBtn.classList.toggle('on', this.catchUp);
+    this.catchBtn.title = this.catchUp ? 'Catch-up mode is on: new messages are lit and the rest fade. Click to turn it off.'
+      : 'Catch-up mode: light what is new or being read, fade the rest';
   }
 
   applyProgressView() {
@@ -1143,6 +1188,17 @@ class Cell {
     return [...this.tasks.values(), ...this.taskCreates.values()];
   }
 
+  /** taskItems() with keys: "gen:id", or "gen:c:<tool id>" for a task whose id is not known yet. */
+  taskEntries() {
+    return [...[...this.tasks].map(([id, t]) => [`${this.taskGen}:${id}`, t]),
+      ...[...this.taskCreates].map(([id, t]) => [`${this.taskGen}:c:${id}`, t])];
+  }
+
+  /** 1-based place of a task in the current list, or 0 for one from an earlier list. */
+  taskNumber(key) {
+    return this.taskEntries().findIndex(([k]) => k === key) + 1;
+  }
+
   /**
    * Follows Claude's task list the way Claude Code rebuilds it from a transcript: only top-level
    * calls count, a TaskCreate gets its id from its result, and TodoWrite (the older tool, used
@@ -1159,6 +1215,8 @@ class Cell {
         this.tasks.clear();
         this.taskCreates.clear();
         this.tasksStale = false;
+        this.taskGen++;
+        this.curTask = '';
       }
       this.taskCreates.set(block.id, { subject: input.subject, activeForm: input.activeForm || '', status: 'pending' });
     } else if (block.name === 'TaskUpdate') {
@@ -1174,8 +1232,12 @@ class Cell {
           activeForm: input.activeForm || (old && old.activeForm) || '',
           status: input.status || (old && old.status) || 'pending',
         });
+        if (input.status === 'in_progress') this.curTask = `${this.taskGen}:${id}`;
       }
     } else if (block.name === 'TodoWrite' && Array.isArray(input.todos)) {
+      if (this.tasksStale) { this.taskGen++; this.curTask = ''; }
+      const cur = input.todos.findIndex(t => t && t.status === 'in_progress');
+      if (cur >= 0) this.curTask = `${this.taskGen}:${cur}`;
       this.tasks = new Map(input.todos.map((t, i) => [String(i), { subject: t.content || '', activeForm: t.activeForm || '', status: t.status || 'pending' }]));
       this.taskCreates.clear();
       this.tasksStale = false;
@@ -1377,11 +1439,92 @@ class Cell {
     const empty = !bar && !now && !tasks && !agentsEl && !(asWaiting && (running || saidEl || this.wmDone))
       ? h('div', { class: 'pv-empty', text: running ? 'No task list yet.' : 'No tasks.' }) : null;
 
-    // The panel puts its bar, or the empty note, in the button row instead of a row of its own.
-    const lead = !asWaiting && (bar || empty);
-    if (lead) head.replaceChild(lead, head.firstChild);
-    const parts = asWaiting ? [bar, head, now, saidEl, tasks, agentsEl, answerEl, empty] : [head, now, tasks, agentsEl, answerEl];
-    (asWaiting ? this.waitBody : this.progressEl).replaceChildren(...parts.filter(Boolean));
+    if (!asWaiting) {
+      this.drawBand({ list, live, done, pct, estimate, timing, running, now, agentsEl, answerEl });
+      return;
+    }
+    const parts = [bar, head, now, saidEl, tasks, agentsEl, answerEl, empty];
+    this.waitBody.replaceChildren(...parts.filter(Boolean));
+  }
+
+  /**
+   * The task band (the checklist button): a strip across the whole width of the chat, above it.
+   * The % and the task in progress lead, a segment per task shows where the list stands, and,
+   * unfolded, every task is a card in a grid that wraps to the cell's width. A click on a card or
+   * segment scrolls the chat to where that task started. Agents, shells and the sitrep follow.
+   */
+  drawBand({ list, live, done, pct, estimate, timing, running, now, agentsEl, answerEl }) {
+    const agent = this.agent;
+    const answer = this.statusAnswer;
+    const entries = this.taskEntries();
+    const n = list.length;
+    const curIdx = entries.findIndex(([, t]) => t.status === 'in_progress');
+    const cur = curIdx >= 0 ? entries[curIdx][1] : null;
+    const next = entries.find(([, t]) => t.status === 'pending');
+    const stale = this.tasksStale;
+
+    const kicker = !n ? (estimate != null ? `${agent}'s estimate${timing}` : 'Tasks')
+      : stale ? `Previous task list · ${n} tasks`
+      : `${cur ? `Task ${curIdx + 1} of ${n}` : `${n} tasks`} · ${done} done${timing}`;
+    const line = cur ? cur.activeForm || cur.subject
+      : n && done === n ? `All ${n} tasks done`
+      : next ? `Next: ${next[1].subject}`
+      : n ? `${n} tasks`
+      : estimate != null ? `About ${estimate}% done`
+      : running ? 'No task list yet.' : 'No tasks.';
+
+    const ask = h('button', { class: 'icon-btn tb-ask', disabled: this.proc == null || (answer && answer.asking),
+      title: this.proc == null ? `${agent} starts when you send a message` : `Asks ${agent} for a quick progress report on what it is doing and what is left, without interrupting it` },
+    icon(answer && answer.asking ? 'loading codicon-modifier-spin' : 'comment-discussion'));
+    ask.addEventListener('click', () => this.askStatus());
+    const fold = n ? h('button', { class: 'icon-btn tb-fold', title: this.bandFolded ? 'Show every task' : 'Fold to one line',
+      onclick: () => { this.bandFolded = !this.bandFolded; saveState(); this.renderProgress(); } }, icon(this.bandFolded ? 'chevron-down' : 'chevron-up')) : null;
+    const close = h('button', { class: 'icon-btn tb-close', title: 'Close', onclick: () => this.setProgressView(false) }, icon('close'));
+
+    const top = h('div', { class: 'tb-top' },
+      pct != null ? h('span', { class: 'tb-pct' }, String(pct), h('small', { text: '%' })) : h('span', { class: 'tb-pct none' }, icon('checklist')),
+      h('div', { class: 'tb-now' },
+        h('div', { class: 'tb-kicker', text: kicker }),
+        h('div', { class: `tb-cur${cur && !stale ? ' live' : ''}`, title: line }, cur && !stale ? h('span', { class: 'tb-spin' }) : null, h('span', { class: 'tb-cur-text', text: line }))),
+      h('span', { class: 'spacer' }), ask, fold, close);
+
+    const jump = key => ({ onclick: () => this.jumpToTask(key), title: 'Show where this task started in the chat' });
+    let segs = null;
+    if (n) {
+      segs = h('div', { class: `tb-segs${stale ? ' stale' : ''}` }, entries.map(([key, t]) =>
+        h('span', { class: `tb-seg ${t.status}`, 'data-key': key, ...jump(key), title: `${entries.findIndex(([k]) => k === key) + 1}. ${t.subject}` })));
+      segs.style.gridTemplateColumns = `repeat(${n}, minmax(0, 1fr))`;
+    } else if (estimate != null) {
+      const fill = h('span');
+      fill.style.setProperty('--pct', `${estimate}%`);
+      segs = h('div', { class: 'pv-bar' }, fill);
+    }
+    const iconFor = { completed: 'check', in_progress: null, pending: null };
+    const grid = n && !this.bandFolded ? h('div', { class: `tb-grid${stale ? ' stale' : ''}` }, entries.map(([key, t], i) =>
+      h('button', { class: `tb-card ${t.status}`, type: 'button', 'data-key': key, ...jump(key) },
+        h('span', { class: 'tb-num' }, iconFor[t.status] ? icon(iconFor[t.status]) : String(i + 1)),
+        h('span', { class: 'tb-text', title: t.subject, text: t.status === 'in_progress' && t.activeForm ? t.activeForm : t.subject })))) : null;
+    this.bandRead = h('div', { class: 'tb-readrow' });
+
+    this.progressEl.replaceChildren(...[top, segs, this.bandRead, grid, now, agentsEl, answerEl].filter(Boolean));
+    this.renderReading();
+  }
+
+  /** Catch-up mode: marks the task of the message being read on the band, with its name. */
+  renderReading() {
+    if (!this.progressEl || !this.bandRead) return;
+    const key = this.catchUp ? this.readingTask : '';
+    for (const el of this.progressEl.querySelectorAll('[data-key]')) el.classList.toggle('reading', !!key && el.dataset.key === key);
+    const num = key ? this.taskNumber(key) : 0;
+    const t = num ? this.taskEntries()[num - 1][1] : null;
+    // Its name only when it is not the task in progress, which the band's top line already names.
+    this.bandRead.replaceChildren(...(t && t.status !== 'in_progress' ? [h('span', { class: 'tb-reading', title: t.subject }, icon('eye'), h('span', { text: `Reading task ${num}: ${t.subject}` }))] : []));
+  }
+
+  /** Scrolls the chat to the first message written while a task was in progress. */
+  jumpToTask(key) {
+    const el = [...this.msgs.children].find(c => c.dataset && c.dataset.task === key && c.offsetHeight);
+    if (el) catchupReveal(this, el); // none when its messages are hidden by the detail level, or older than the chat shows
   }
 
   /** Remembers when the percentage last moved, for pctTiming's "updated" time; a new turn starts over. */
@@ -2688,6 +2831,7 @@ class Cell {
   }
 
   handle(m, replay) {
+    if (m.timestamp) { const t = Date.parse(m.timestamp); if (Number.isFinite(t)) this.msgTs = t; }
     if (this.lastSent && !replay && (m.type === 'stream_event' || m.type === 'assistant' || m.type === 'result' || (m.type === 'system' && m.subtype === 'init'))) this.lastSent = null;
     switch (m.type) {
       case 'system': return this.onSystem(m);
@@ -3576,6 +3720,7 @@ class Cell {
     this.closeTurn(true);
     this.settleTools();
     this.drawProgress();
+    if (this.catchUp) catchupApply(this);
     this.renderContext();
     if (this.ctx.tokens != null && !this.ctx.info) this.scheduleContextRefresh(); // a resumed session: the ring learns its window
     this.stickToBottom = prevStick;
@@ -6376,13 +6521,13 @@ const CUSTOM_COLORS = [['--accent', 'Accent'], ['--link', 'Links'], ['--claude',
   ['--md-em', 'Italic'], ['--md-code', 'Inline code'], ['--md-h1', 'Heading 1'], ['--md-h2', 'Headings 2+'], ['--md-marker', 'List markers'],
   ['--hl-keyword', 'Code: keywords'], ['--hl-string', 'Code: strings'], ['--hl-function', 'Code: functions'], ['--hl-comment', 'Code: comments']];
 // The cell header's buttons that can be hidden: [class, label].
-const HEAD_BUTTONS = [['act-afk', 'AFK'], ['act-handoff', 'Handoff'], ['act-detail', 'Detail level'], ['act-progress', 'Progress'], ['act-waiting', 'Waiting mode'], ['act-code', 'VS Code'],
+const HEAD_BUTTONS = [['act-afk', 'AFK'], ['act-handoff', 'Handoff'], ['act-detail', 'Detail level'], ['act-progress', 'Progress'], ['act-waiting', 'Waiting mode'], ['act-catchup', 'Catch-up mode'], ['act-code', 'VS Code'],
   ['act-terminal', 'Terminal'], ['act-reveal', FILE_MANAGER], ['act-group', 'Group'], ['act-orch', 'Orchestrator column'], ['act-popout', 'Pop out'], ['act-collapse', 'Collapse'], ['act-max', 'Maximize'], ['act-close', 'Close']];
-const DEFAULT_PINNED = ['act-detail', 'act-waiting', 'act-progress', 'act-orch', 'act-collapse', 'act-close'];
+const DEFAULT_PINNED = ['act-detail', 'act-waiting', 'act-catchup', 'act-progress', 'act-orch', 'act-collapse', 'act-close'];
 // Pinned once on boards saved before they were pinned by default; unpinning one afterwards sticks.
 const ALWAYS_PINNED_ONCE = ['act-detail', 'act-waiting'];
 /** Buttons a collapsed cell hides (style.css, .cell.collapsed); its "…" menu leaves them out too. */
-const COLLAPSED_HIDES = ['act-detail', 'act-handoff', 'act-progress', 'act-waiting', 'act-code', 'act-reveal', 'act-orch', 'act-max'];
+const COLLAPSED_HIDES = ['act-detail', 'act-handoff', 'act-progress', 'act-waiting', 'act-catchup', 'act-code', 'act-reveal', 'act-orch', 'act-max'];
 /** The header's window buttons: "…" sits just before the first of them. */
 const WINDOW_BUTTONS = ['act-popout', 'act-collapse', 'act-max', 'act-close'];
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -6420,8 +6565,11 @@ function sanitizeSettings(x) {
     buttonReveal: ['always', 'near', 'hover'].includes(v.buttonReveal) ? v.buttonReveal : v.fadeButtons === true ? 'near' : 'always',
     // The buttons shown in the header; the rest live in its "…" menu.
     pinnedButtons: HEAD_BUTTONS.map(([b]) => b).filter(b => (Array.isArray(v.pinnedButtons) ? v.pinnedButtons : DEFAULT_PINNED).includes(b)
-      || (v.pinsMigrated !== true && ALWAYS_PINNED_ONCE.includes(b))),
+      || (v.pinsMigrated !== true && ALWAYS_PINNED_ONCE.includes(b))
+      || (v.catchupPinned !== true && b === 'act-catchup')), // new in 0.48: shown once on boards saved before it; unpinning it sticks
     pinsMigrated: true,
+    catchupPinned: true,
+    catchUpStyle: v.catchUpStyle === 'new' ? 'new' : 'focus', // catch-up mode: the focus band, or only new messages lit (catchup.js)
     // The header buttons' order, dragged into place in any cell and shared by all; unknown names dropped, new buttons appended.
     buttonOrder: [...new Set([...(Array.isArray(v.buttonOrder) ? v.buttonOrder : []), ...HEAD_BUTTONS.map(([b]) => b)])]
       .filter(b => HEAD_BUTTONS.some(([k]) => k === b)),
@@ -6776,6 +6924,8 @@ function renderSettings() {
       h('button', { class: 'btn', text: 'Open Settings…', onclick: () => invoke('open_notification_settings').catch(err => console.warn('notification settings', err)) })) : null,
     row('Offer waiting mode', `When a turn has run ${WAIT_NUDGE_MS / 1000} seconds without you touching its session, a bar offers waiting mode. Turns itself off after ${WAIT_NUDGE_NOS} "No"s in a row.`,
       toggle(app.settings.waitNudge, v => { changeSetting('waitNudge', v); changeSetting('waitNudgeNo', 0); })),
+    row('Catch-up mode', 'The catch-up button (an open eye) in a session\'s header. Focus band lights the messages a third of the way down the chat and fades the rest by distance, so scrolling moves the light. New only lights what came in since you last looked. Both mark where you left off.',
+      select(app.settings.catchUpStyle, CATCHUP_STYLES, v => { changeSetting('catchUpStyle', v); for (const c of app.cells) if (c.catchUp) catchupApply(c); })),
     row('Sound for questions and approvals', 'A chime when a session asks you something or wants approval.', toggle(app.settings.sound, v => changeSetting('sound', v))),
     app.remoteAvailable !== false ? row('Remote Control', 'Continue Claude sessions from claude.ai/code or the Claude app. Applies to every session not set on its own; right-click a session\'s header to turn it off there.', toggle(!!app.remoteDefault, v => setGlobalRemote(v))) : null,
     row('Default model for new sessions', 'The same as picking a model in a session. HQ_MODEL still applies when none is picked.',
@@ -7276,6 +7426,8 @@ function flushState() {
       renamePending: c.renamePending || undefined,
       detail: c.detail, // saved always: a missing level restores as 2, whatever the default for new sessions is now
       progress: c.progressView || undefined,
+      bandFolded: c.bandFolded || undefined,
+      catchUp: c.catchUp || undefined,
       fork: c.fork || undefined,
       collapsed: c.collapsed || undefined,
       orch: c.orch || undefined,

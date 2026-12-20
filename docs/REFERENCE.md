@@ -165,10 +165,13 @@ Everything HQ does, in detail. New to HQ? Start with the [README](../README.md).
 
   The level is set per cell and kept across restarts. The button is pinned to the header by
   default, and existing installs got it pinned once; unpin it and it stays unpinned.
-- **Progress view:** the checklist button next to the eye opens a small card in the top-right
-  corner of the chat, which stays readable and scrollable beside it, showing how far Claude
-  has got. Close it with its X or the button. It is set per cell and kept across restarts.
-  The card shows:
+- **Task band (progress view):** the checklist button next to the detail button opens a band across
+  the whole width of the session, above the chat. Close it with its X or the button. It is set
+  per cell and kept across restarts. The band shows:
+  - The percentage, which task is in progress ("Task 4 of 7 · 3 done") and its name.
+  - A segment per task (done, in progress, to do), and, unfolded, every task as a card in a
+    grid that wraps to the cell's width. The chevron folds the band to the percentage line and
+    the segments. Clicking a card or segment scrolls the chat to where that task started.
   - Whether Claude is working, how long the turn has run, how many tool calls it has made, and
     the tool running now.
   - Claude's task list with a percentage bar, when the model keeps one. In HQ sessions Claude
@@ -259,6 +262,22 @@ Everything HQ does, in detail. New to HQ? Start with the [README](../README.md).
   - The sessions list and Ctrl+1…9 bring a popped-out session's window to the front.
   - An open pop-out's place is saved; on the next start it opens there again (on a Mac it may
     come back on the board instead, as macOS can refuse a window nothing was clicked for).
+- **Catch-up mode:** the catch-up button (an open eye) in the cell header (pinned by default, and existing installs
+  got it pinned once) lights the "now" messages and fades the rest, so you can catch up without
+  hunting for where you left off. It is set per cell and kept across restarts. Two styles, picked
+  on the bar at the bottom right of the chat or in Settings > General (**Catch-up mode**):
+  - **Focus band:** messages around a band a third of the way down the chat are bright and the
+    rest fade by distance; scrolling moves the light. Near the end of the chat the band slides
+    down, so the newest message is lit while you follow a turn.
+  - **New only:** what came in since you last looked is bright, everything you had seen is faint.
+  - Both draw a line where you left off ("9 new since you looked"), colour the new messages'
+    dots in the project's colour, and offer **Next**, which brings the next new message up to the
+    band. Turning the mode on jumps to the first new one.
+  - "Since you looked" is the last click, key or scroll in that session before a gap of a minute
+    or more; with none, it is your last prompt.
+  - With a task list, turning it on opens the task band, each message shows the number of the
+    task it was written under, and the band outlines the task of the message you are reading
+    (named under the segments when it is not the one in progress).
 - **Waiting mode:** the hourglass button in the cell header (pinned by default, and existing
   installs got it pinned once) hides the chat behind a waiting view that shows the task list
   and a loader. Turning it on while a session is idle but still has open tasks (or background
