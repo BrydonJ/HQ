@@ -136,10 +136,16 @@ first prompt and latest reply. Type to search, and click a session to jump to it
 ### Inside a tile
 
 - **Header buttons:** a few are shown by default (progress, detail level, waiting mode,
-  collapse, close). The **…** menu holds the rest: open the folder in VS Code, a terminal or
+  catch-up mode, collapse, close). The **…** menu holds the rest: open the folder in VS Code, a terminal or
   Explorer/Finder, a handoff note for a fresh session, and more. Settings lets you choose which
-  buttons stay in the header. Detail level and waiting mode were pinned once on existing
-  installs; unpin them and they stay unpinned.
+  buttons stay in the header. Detail level, waiting mode and catch-up mode were pinned once on
+  existing installs; unpin them and they stay unpinned.
+- **Task band:** the checklist button opens a band across the top of the session: the
+  percentage, the task in progress, a segment per task and a card for each. Fold it to one line
+  with its chevron; click a task to scroll to where it started.
+- **Catch-up mode:** the catch-up button (an open eye) lights the "now" messages and fades the rest. **Focus band**
+  lights what sits a third of the way down the chat as you scroll; **New only** lights what came
+  in since you last looked. A line marks where you left off and **Next** steps through what is new.
 - **Rename** a session by clicking its name, or with **F2**. VS Code sees the new name too.
 - **Detail level** chooses how much you see: everything, replies without tool calls (the
   default), or replies only.
