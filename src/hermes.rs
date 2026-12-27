@@ -2963,19 +2963,22 @@ mod tests {
 
     #[test]
     fn a_side_question_hermes_will_not_fork_goes_to_a_fresh_session() {
-        let (mut child, mut hermes, input, rx) = scripted();
-        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 0, "result": {} }));
-        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 1, "result": { "sessionId": "s1", "modes": { "currentModeId": "dont_ask" } } }));
-        std::thread::sleep(Duration::from_millis(100));
+        // Answers go to the ids HQ really used: on a slow machine a nudge or link check takes one too.
+        let (mut child, mut hermes, input, rx, seen) = scripted_seen();
+        let answer = |id: &Value, result: Value| json!({ "jsonrpc": "2.0", "id": id, "result": result });
+        hermes_says(&mut hermes, answer(&json!(0), json!({}))); // initialize, always the first call
+        let open = sent_call(&seen, "session/new");
+        hermes_says(&mut hermes, answer(&open["id"], json!({ "sessionId": "s1", "modes": { "currentModeId": "dont_ask" } })));
         input.send(json!({ "type": "control_request", "request_id": "side", "request": { "subtype": "side_question", "question": "Sitrep?" } }).to_string()).unwrap();
-        std::thread::sleep(Duration::from_millis(100));
-        // Mid-turn, Hermes refuses the fork; HQ opens a fresh session (id 3) instead.
-        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 2, "error": { "code": -32603, "message": "Internal error", "data": { "details": "session_busy" } } }));
-        std::thread::sleep(Duration::from_millis(100));
-        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 3, "result": { "sessionId": "side1" } }));
-        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 4, "result": {} }));
+        // Mid-turn, Hermes refuses the fork; HQ opens a fresh session instead.
+        hermes_says(&mut hermes, busy(&sent_call(&seen, "session/fork")["id"]));
+        hermes_says(&mut hermes, answer(&sent_call(&seen, "session/new")["id"], json!({ "sessionId": "side1" })));
+        let mode = next_matching(&seen, "the side session's mode", |v| v["method"] == "session/set_mode" && v["params"]["sessionId"] == "side1");
+        hermes_says(&mut hermes, answer(&mode["id"], json!({})));
+        let prompt = sent_call(&seen, "session/prompt");
+        assert_eq!(prompt["params"]["sessionId"], "side1", "{prompt}");
         hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "side1", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "All on track." } } } }));
-        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 5, "result": { "stopReason": "end_turn" } }));
+        hermes_says(&mut hermes, answer(&prompt["id"], json!({ "stopReason": "end_turn" })));
         let reply = next_matching(&rx, "the side answer", |v| v["type"] == "control_response" && v["response"]["request_id"] == "side");
         assert_eq!(reply["response"]["subtype"], "success", "{reply}");
         assert_eq!(reply["response"]["response"]["response"], "All on track.");
