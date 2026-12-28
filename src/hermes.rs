@@ -260,6 +260,30 @@ const UNSTARTED_RETRIES: [Duration; 3] = if QUICK {
     [Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(30)]
 };
 
+/// The waits before HQ asks Hermes again for a session its gateway was too slow to open. Each call
+/// `hermes acp` makes to its gateway has a 30 s budget (`hermes_cli/gateway_client.py`,
+/// `DEFAULT_RPC_TIMEOUT`) and opening a session makes several, so a gateway busy with other sessions'
+/// turns fails the open though nothing is wrong with the session. Ending the cell there lost the
+/// message the user had typed, and a revive met the same busy gateway and failed the same way.
+const OPEN_RETRIES: [Duration; 5] = if QUICK {
+    [Duration::from_millis(50); 5]
+} else {
+    [Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(30), Duration::from_secs(60), Duration::from_secs(60)]
+};
+/// How Hermes words an answer its gateway did not give in time (`hermes_cli/gateway_client.py`,
+/// `NO_ANSWER`), and a gateway still starting.
+const GATEWAY_SLOW: &str = "taking too long to answer";
+const GATEWAY_STARTING: &str = "Gateway starting";
+/// What ends a session HQ could not open in `OPEN_RETRIES` tries, and what the user can do next: a
+/// session that exists is still there to revive, one never made has nothing to come back to.
+const OPEN_GAVE_UP: &str = "Hermes' gateway is too slow or not answering, and HQ's retries are spent.";
+const GATEWAY_RESTART_HINT: &str = "If it keeps happening, run `hermes gateway restart` once your other Hermes sessions are idle.";
+const REVIVE_HINT: &str = "Nothing you sent reached Hermes, but the session itself is not lost: right-click this cell's header and choose Revive session, then send your message again.";
+const NEW_CELL_HINT: &str = "Nothing you sent reached Hermes: close this cell and start a new one.";
+/// A gateway too busy to accept the socket at all, one restarting, and one that did not come up in
+/// time (`hermes_cli/gateway_client.py`).
+const GATEWAY_UNREACHED: [&str; 3] = ["Gateway connection failed", "Gateway draining", "Gateway bootstrap timed out"];
+
 /// Stop's answer during a turn Hermes started itself. Hermes' gateway cancels only the prompts
 /// this connection sent (`acp_adapter/gateway_server.py`, `cancel`) and refuses `/stop`, and the
 /// turn runs in the gateway, so ending `hermes acp` (Force stop) leaves it running too.
@@ -791,6 +815,10 @@ struct Bridge {
     setup: usize,
     /// While the session is not yet ready: when Hermes last said anything. `None` once ready.
     opening: Option<Instant>,
+    /// When to ask again for a session Hermes' gateway was too slow to open, and how many times HQ
+    /// has asked again so far (see `OPEN_RETRIES`).
+    open_retry: Option<Instant>,
+    open_tries: usize,
     /// Prompts sent while a turn runs. Hermes would answer them at once and run them later
     /// without a reply of their own, so they wait here and each gets its own turn and result.
     prompts: VecDeque<(Value, Value)>, // (ACP prompt, the frontend's content for HQ's copy)
@@ -884,6 +912,8 @@ impl Bridge {
             early: Vec::new(),
             setup: 0,
             opening: Some(Instant::now()),
+            open_retry: None,
+            open_tries: 0,
             prompts: VecDeque::new(),
             in_turn: false,
             held: Vec::new(),
@@ -949,7 +979,7 @@ impl Bridge {
             // A deferred change counts only while release() could send it, or the loop would spin.
             let deferred_clock = self.deferred_retry.filter(|_| self.can_release());
             let held_clock = self.held_retry.into_iter().chain(self.applying_since.map(|at| at + HELD_ANSWER)).chain(deferred_clock).min();
-            if let Some(at) = held_clock.into_iter().chain(self.prompt_retry.as_ref().map(|r| r.at)).chain(self.reattach_at).min() {
+            if let Some(at) = held_clock.into_iter().chain(self.prompt_retry.as_ref().map(|r| r.at)).chain(self.reattach_at).chain(self.open_retry).min() {
                 let retry = at.saturating_duration_since(Instant::now());
                 wait = Some(wait.map_or(retry, |w| w.min(retry)));
             }
@@ -967,6 +997,9 @@ impl Bridge {
                         }
                         if self.reattach_at.is_some_and(|at| at <= Instant::now()) {
                             self.reattach();
+                        }
+                        if self.open_retry.is_some_and(|at| at <= Instant::now()) {
+                            self.reopen();
                         }
                         if self.held_retry.is_some_and(|at| at <= Instant::now()) {
                             self.held_retry = None;
@@ -988,7 +1021,13 @@ impl Bridge {
             }
             match event {
                 Event::Frontend(line) => {
-                    if self.session.is_none() || self.setup > 0 {
+                    if self.session.is_none() {
+                        match interrupt_request(&line) {
+                            Some(request_id) => self.stop_while_opening(&request_id),
+                            None => self.early.push(line),
+                        }
+                    } else if self.setup > 0 {
+                        // The session exists, so a Stop is `control`'s to judge, once setup is done.
                         self.early.push(line);
                     } else {
                         self.frontend(&line);
@@ -1178,6 +1217,25 @@ impl Bridge {
                 self.catch_up = Some(Replay::default()); // the refused load's replay is drawn again
                 let params = json!({ "sessionId": id, "cwd": self.opts.cwd, "mcpServers": [] });
                 self.call("session/load", params, Call::Open { loaded: Some(id), fork_of: None });
+            }
+            // The gateway was too slow or not up yet, which says nothing about the session: asked
+            // again after a wait, with whatever the cell sent still held in `early`.
+            Call::Open { .. } if gateway_slow(error, details) && self.open_tries < OPEN_RETRIES.len() => {
+                let wait = OPEN_RETRIES[self.open_tries];
+                self.open_tries += 1;
+                self.loading = false;
+                self.catch_up = None;
+                self.open_retry = Some(Instant::now() + wait);
+                self.note(&format!(
+                    "Hermes' gateway was too slow to open this session. HQ will ask again in {}s (try {} of {}); anything you sent is kept and goes once it opens.",
+                    wait.as_secs(), self.open_tries, OPEN_RETRIES.len()
+                ));
+            }
+            Call::Open { .. } if gateway_slow(error, details) => {
+                let (why, next) = (rpc_error(error, details), self.after_failed_open());
+                // Hermes' own slow-answer wording already names the restart.
+                let restart = if why.contains("hermes gateway restart") { "" } else { GATEWAY_RESTART_HINT };
+                self.fatal(format!("Hermes could not start the session: {}. {OPEN_GAVE_UP} {next} {restart}", why.trim_end_matches('.')).trim_end());
             }
             // A bare "Internal error" hides why; Hermes puts the reason in its details.
             Call::Initialize | Call::Open { .. } => self.fatal(&format!("Hermes could not start the session: {}", rpc_error(error, details))),
@@ -1812,13 +1870,53 @@ impl Bridge {
     }
 
     /// Gives up on a session Hermes went silent while opening. What the cell sent meanwhile is
-    /// dropped with it; the error tells the user to send it again in a new cell.
+    /// dropped with it; the error tells the user to send it again (see `after_failed_open`).
     fn open_quiet(&mut self) {
         let Some(since) = self.opening else { return };
         if since.elapsed() >= OPEN_QUIET {
             let secs = OPEN_QUIET.as_secs();
-            self.fatal(&format!("Hermes did not open the session within {secs} s, so nothing you sent reached it. Close this cell and start a new one. Once it is closed, any error Hermes printed is in ~/.hq/hosts/host.log."));
+            let next = self.after_failed_open();
+            self.fatal(&format!("Hermes did not open the session within {secs} s. {next} Once this cell is closed, any error Hermes printed is in ~/.hq/hosts/host.log."));
         }
+    }
+
+    /// Stop pressed before Hermes has made or loaded the session: the messages held for it are
+    /// dropped, so none goes once it opens, and the cell is told which. Held in `early` like the
+    /// rest, the Stop would wait out every retry in `OPEN_RETRIES` unanswered and then follow the
+    /// message it was meant to stop. The session goes on opening.
+    fn stop_while_opening(&mut self, request_id: &str) {
+        let (dropped, kept): (Vec<String>, Vec<String>) =
+            std::mem::take(&mut self.early).into_iter().partition(|line| serde_json::from_str::<Value>(line).is_ok_and(|msg| msg["type"] == "user"));
+        self.early = kept;
+        self.reply_ok(request_id, json!({}));
+        if dropped.is_empty() {
+            return;
+        }
+        // A steering message stops the turn the same way, so say what did not go rather than lose it unseen.
+        let texts: Vec<String> = dropped
+            .iter()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .map(|msg| format!("\"{}\"", clip(prompt_text(&msg["message"]["content"]).trim(), 300)))
+            .collect();
+        self.note(&format!("Stopped before Hermes had opened the session, so this was not sent to it: {}. Send it again if you still want it.", texts.join(", ")));
+        // As `turn_ended` reports a stopped turn: an error the frontend does not show.
+        self.emit(json!({ "type": "result", "subtype": "error_during_execution", "is_error": true, "session_id": self.session, "duration_ms": 0, "modelUsage": {} }));
+    }
+
+    /// What the user can do about a session that would not open. The cell offers Revive session only
+    /// for a session it resumed (`canRevive` in `ui/app.js`).
+    fn after_failed_open(&self) -> &'static str {
+        if self.opts.resume.as_deref().is_some_and(|id| !id.is_empty()) && !self.opts.fork { REVIVE_HINT } else { NEW_CELL_HINT }
+    }
+
+    /// Asks again for a session Hermes' gateway was too slow to open (see `OPEN_RETRIES`). A
+    /// `session/new` or `session/fork` whose answer was lost may leave an empty session or a spare
+    /// branch behind in Hermes' list.
+    fn reopen(&mut self) {
+        self.open_retry = None;
+        self.opening = Some(Instant::now()); // the quiet counts from this call, not the failed one
+        self.open_servers = self.mcp_servers.clone();
+        self.open_session();
     }
 
     /// Sends again a turn Hermes failed before it ran a tool (see `UNSTARTED_RETRIES`).
@@ -2219,6 +2317,26 @@ impl Bridge {
 /// a bare "Internal error" whose details say so.
 fn is_busy(error: &str, details: Option<&str>) -> bool {
     details == Some("session_busy") || error.contains("when the session is idle")
+}
+
+/// The request id of a frontend line that is Stop's control request.
+fn interrupt_request(line: &str) -> Option<String> {
+    let msg = serde_json::from_str::<Value>(line).ok()?;
+    (msg["type"] == "control_request" && msg["request"]["subtype"] == "interrupt").then(|| msg["request_id"].as_str().unwrap_or_default().to_owned())
+}
+
+/// A call `hermes acp` gave up on because its gateway did not answer within the call's budget. Its
+/// ACP layer reports any exception as "Internal error" with the exception's text as the details,
+/// and a timeout has no text.
+fn timed_out(error: &str, details: Option<&str>) -> bool {
+    error == "Internal error" && details.is_none_or(|d| d.trim().is_empty())
+}
+
+/// A failure that says Hermes' gateway was slow, restarting or out of reach, not that the request
+/// was wrong: the same request may well work a little later.
+fn gateway_slow(error: &str, details: Option<&str>) -> bool {
+    let says = |text: &str| error.contains(text) || details.is_some_and(|d| d.contains(text));
+    timed_out(error, details) || gateway_lost(error, details) || says(GATEWAY_SLOW) || says(GATEWAY_STARTING) || GATEWAY_UNREACHED.iter().any(|text| says(text))
 }
 
 /// Hermes' error with its details, which a bare "Internal error" otherwise hides.
@@ -3577,6 +3695,115 @@ mod tests {
             .collect();
         // The stopped turn ends like a Claude interrupt, with no error text.
         assert_eq!(results, [LOST_ACCEPTED_TURN.to_owned(), String::new(), "admitted_turn_failed".to_owned()]);
+        let _ = child.kill();
+    }
+
+    #[test]
+    fn a_session_a_slow_gateway_fails_to_open_is_asked_for_again_and_keeps_the_message() {
+        let (mut child, mut hermes, input, rx, seen) = scripted_seen_on(Some("slow-s1"), json!([]));
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 0, "result": {} }));
+        // Typed while the session was still opening.
+        input.send(json!({ "type": "user", "message": { "role": "user", "content": "first message" } }).to_string()).unwrap();
+        let first = sent_call(&seen, "session/load");
+        // A call to the gateway ran out of its budget: an exception with no text.
+        hermes_says(&mut hermes, internal(&first["id"], ""));
+        let note = next_matching(&rx, "the retry note", |v| v["type"] == "assistant" || v["type"] == "result");
+        assert_eq!(note["type"], "assistant", "the cell ended instead: {note}");
+        assert!(note.to_string().contains("try 1 of 5"), "{note}");
+        let second = sent_call(&seen, "session/load");
+        assert_eq!(second["params"], first["params"]);
+        hermes_says(&mut hermes, internal(&second["id"], "Hermes is taking too long to answer; it may be busy, and it may still finish this."));
+        next_matching(&rx, "the second retry note", says("try 2 of 5"));
+        let third = sent_call(&seen, "session/load");
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": third["id"], "result": { "modes": { "currentModeId": "dont_ask" } } }));
+        // The message waited through both failures and goes once the session is open.
+        let prompt = sent_call(&seen, "session/prompt");
+        assert_eq!(prompt["params"]["sessionId"], "slow-s1");
+        assert!(prompt["params"]["prompt"].to_string().contains("first message"), "{prompt}");
+        drop(input);
+        drop(hermes);
+        let _ = child.kill();
+    }
+
+    #[test]
+    fn stop_while_a_slow_session_opens_drops_the_held_message() {
+        let (mut child, mut hermes, input, rx, seen) = scripted_seen_on(Some("stop-s1"), json!([]));
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 0, "result": {} }));
+        input.send(json!({ "type": "user", "message": { "role": "user", "content": "never mind" } }).to_string()).unwrap();
+        let first = sent_call(&seen, "session/load");
+        hermes_says(&mut hermes, internal(&first["id"], ""));
+        next_matching(&rx, "the retry note", says("try 1 of 5"));
+        input.send(json!({ "type": "control_request", "request_id": "stop-1", "request": { "subtype": "interrupt" } }).to_string()).unwrap();
+        // Answered at once, not after the retries, and the cell's turn ends as a stopped one does.
+        let answer = next_matching(&rx, "Stop's answer", |v| v["type"] == "control_response");
+        assert_eq!(answer["response"]["request_id"], "stop-1");
+        assert_eq!(answer["response"]["subtype"], "success", "{answer}");
+        let note = next_matching(&rx, "the note naming what was dropped", says("was not sent"));
+        assert!(note.to_string().contains("never mind"), "{note}");
+        let result = next_matching(&rx, "the stopped turn", |v| v["type"] == "result");
+        assert_eq!(result["subtype"], "error_during_execution", "{result}");
+        // The session still opens, and the stopped message does not go to it.
+        let second = sent_call(&seen, "session/load");
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": second["id"], "result": { "modes": { "currentModeId": "dont_ask" } } }));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(seen.try_iter().all(|v| v["method"] != "session/prompt" && v["method"] != "session/cancel"), "the stopped message was sent");
+        // The next one does.
+        input.send(json!({ "type": "user", "message": { "role": "user", "content": "this instead" } }).to_string()).unwrap();
+        let prompt = sent_call(&seen, "session/prompt");
+        assert!(prompt["params"]["prompt"].to_string().contains("this instead"), "{prompt}");
+        drop(input);
+        drop(hermes);
+        let _ = child.kill();
+    }
+
+    #[test]
+    fn a_session_the_gateway_stays_too_slow_for_ends_saying_it_can_be_revived() {
+        let (mut child, mut hermes, input, rx, seen) = scripted_seen();
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 0, "result": {} }));
+        for _ in 0..=OPEN_RETRIES.len() {
+            let new = sent_call(&seen, "session/new");
+            hermes_says(&mut hermes, internal(&new["id"], "Gateway starting: deadline"));
+        }
+        let fatal = next_matching(&rx, "the failure", |v| v["type"] == "result");
+        assert_eq!(fatal["is_error"], true);
+        let text = fatal["result"].as_str().unwrap();
+        // A session never made has no Revive session to offer.
+        assert!(text.contains("could not start the session") && text.contains("Gateway starting") && text.contains("start a new one") && !text.contains("Revive"), "{fatal}");
+        drop(input);
+        drop(hermes);
+        let _ = child.kill();
+
+        // A resumed one is still in Hermes, and says so.
+        let (mut child, mut hermes, input, rx, seen) = scripted_seen_on(Some("slow-s2"), json!([]));
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 0, "result": {} }));
+        for _ in 0..=OPEN_RETRIES.len() {
+            let load = sent_call(&seen, "session/load");
+            hermes_says(&mut hermes, internal(&load["id"], "Gateway connection failed; no local fallback"));
+        }
+        let fatal = next_matching(&rx, "the failure", |v| v["type"] == "result");
+        let text = fatal["result"].as_str().unwrap();
+        assert!(text.contains("Revive session") && text.contains("Nothing you sent reached Hermes") && text.contains("send your message again"), "{fatal}");
+        drop(input);
+        drop(hermes);
+        let _ = child.kill();
+    }
+
+    #[test]
+    fn a_prompt_the_gateway_was_too_slow_to_take_is_not_sent_again() {
+        // Its submit may have reached the gateway, and Stop could not reach a turn HQ thinks is waiting.
+        let (mut child, mut hermes, input, rx, sent) = scripted_seen();
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 0, "result": {} }));
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 1, "result": { "sessionId": "s1", "modes": { "currentModeId": "dont_ask" } } }));
+        std::thread::sleep(Duration::from_millis(100));
+        input.send(json!({ "type": "user", "message": { "role": "user", "content": "do it" } }).to_string()).unwrap();
+        let first = sent_call(&sent, "session/prompt");
+        hermes_says(&mut hermes, internal(&first["id"], ""));
+        let result = next_matching(&rx, "result", |v| v["type"] == "result");
+        assert_eq!(result["is_error"], true, "{result}");
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(sent.try_iter().all(|v| v["method"] != "session/prompt"), "the prompt went again");
+        drop(input);
+        drop(hermes);
         let _ = child.kill();
     }
 
