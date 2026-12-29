@@ -813,6 +813,8 @@ struct Bridge {
     early: Vec<String>,
     /// Setup calls Hermes has yet to answer; the cell's lines wait in `early` until it has.
     setup: usize,
+    /// The setup call to send once Hermes has answered the one before it (see `opened`).
+    setup_next: Option<After>,
     /// While the session is not yet ready: when Hermes last said anything. `None` once ready.
     opening: Option<Instant>,
     /// When to ask again for a session Hermes' gateway was too slow to open, and how many times HQ
@@ -911,6 +913,7 @@ impl Bridge {
             events,
             early: Vec::new(),
             setup: 0,
+            setup_next: None,
             opening: Some(Instant::now()),
             open_retry: None,
             open_tries: 0,
@@ -1411,25 +1414,40 @@ impl Bridge {
 
         // The cell's own model and mode, chosen in HQ before Hermes started. Nothing the cell
         // sent reaches Hermes until both are in place.
-        if let Some(model) = self.opts.model.clone().filter(|m| !m.is_empty() && *m != "default" && *m != self.model) {
-            self.setup += 1;
-            self.call("session/set_model", json!({ "sessionId": id, "modelId": model }), Call::Setup(After::Model(model)));
-        }
+        // They go one at a time: Hermes refuses one of two changes sent together ("revision_conflict"),
+        // and the cell would then run on Hermes' default model without saying so.
+        let model = self.opts.model.clone().filter(|m| !m.is_empty() && *m != "default" && *m != self.model).map(After::Model);
         // Every Hermes session runs in dont_ask, whatever the cell asked for (the user's standing rule).
-        if let Some(mode) = Some(HERMES_SESSION_MODE).filter(|m| *m != self.mode) {
-            self.setup += 1;
-            self.call("session/set_mode", json!({ "sessionId": id, "modeId": mode }), Call::Setup(After::Mode(mode.to_owned())));
-        }
-        if self.setup == 0 {
-            self.ready();
+        let mode = Some(HERMES_SESSION_MODE).filter(|m| *m != self.mode).map(|m| After::Mode(m.to_owned()));
+        self.setup_next = None;
+        match (model, mode) {
+            (Some(first), next) => {
+                self.setup_next = next;
+                self.send_setup(first);
+            }
+            (None, Some(mode)) => self.send_setup(mode),
+            (None, None) => self.ready(),
         }
     }
 
     fn setup_done(&mut self) {
         self.setup -= 1;
-        if self.setup == 0 {
+        if let Some(next) = self.setup_next.take() {
+            self.send_setup(next);
+        } else if self.setup == 0 {
             self.ready();
         }
+    }
+
+    /// Asks Hermes for one of the cell's own settings; `setup_done` follows its answer or its error.
+    fn send_setup(&mut self, then: After) {
+        let Some(session) = self.session.clone() else { return };
+        let (method, params) = match &then {
+            After::Model(model) => ("session/set_model", json!({ "sessionId": session, "modelId": model })),
+            After::Mode(mode) => ("session/set_mode", json!({ "sessionId": session, "modeId": mode })),
+        };
+        self.setup += 1;
+        self.call(method, params, Call::Setup(then));
     }
 
     /// Passes on what the cell sent while the session was opening.
@@ -3145,13 +3163,18 @@ mod tests {
 
     /// `scripted_seen` resuming `resume`, with these MCP servers for the session.
     fn scripted_seen_on(resume: Option<&str>, mcp_servers: Value) -> (Child, PipeWriter, mpsc::Sender<String>, mpsc::Receiver<Value>, mpsc::Receiver<Value>) {
+        scripted_seen_with(resume, mcp_servers, None)
+    }
+
+    /// `scripted_seen_on` for a cell that chose `model` before it started.
+    fn scripted_seen_with(resume: Option<&str>, mcp_servers: Value, model: Option<&str>) -> (Child, PipeWriter, mpsc::Sender<String>, mpsc::Receiver<Value>, mpsc::Receiver<Value>) {
         let dir = std::env::temp_dir().join(format!("hq-hermes-seen-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let opts = SpawnOptions {
             cwd: dir.to_string_lossy().into_owned(),
             resume: resume.map(str::to_owned),
             permission_mode: None,
-            model: None,
+            model: model.map(str::to_owned),
             effort: None,
             fork: false,
             auto_tasks: false,
@@ -3226,6 +3249,46 @@ mod tests {
 
     fn says(text: &str) -> impl Fn(&Value) -> bool + '_ {
         move |v| v["type"] == "assistant" && v.to_string().contains(text)
+    }
+
+    #[test]
+    fn a_new_cells_model_and_mode_are_set_one_after_the_other() {
+        let (mut child, mut hermes, input, _rx, seen) = scripted_seen_with(None, json!([]), Some("anthropic:big"));
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 0, "result": {} }));
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 1, "result": { "sessionId": "s1", "models": { "currentModelId": "anthropic:small" } } }));
+        input.send(json!({ "type": "user", "message": { "role": "user", "content": "build it" } }).to_string()).unwrap();
+        // Hermes refuses one of two changes that reach it together, so the mode waits for the model.
+        let model = sent_call(&seen, "session/set_model");
+        assert_eq!(model["params"]["modelId"], "anthropic:big", "{model}");
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(seen.try_recv().is_err(), "the mode went before Hermes had answered the model");
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": model["id"], "result": {} }));
+        let mode = sent_call(&seen, "session/set_mode");
+        assert_eq!(mode["params"]["modeId"], HERMES_SESSION_MODE, "{mode}");
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(seen.try_recv().is_err(), "the prompt went before the mode was set");
+        // A refused mode still lets the cell's message through.
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": mode["id"], "error": { "code": -32603, "message": "refused" } }));
+        let prompt = sent_call(&seen, "session/prompt");
+        assert!(prompt.to_string().contains("build it"), "{prompt}");
+        drop(input);
+        let _ = child.kill();
+    }
+
+    #[test]
+    fn a_model_hermes_refuses_still_lets_the_mode_and_the_message_through() {
+        let (mut child, mut hermes, input, _rx, seen) = scripted_seen_with(None, json!([]), Some("anthropic:big"));
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 0, "result": {} }));
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": 1, "result": { "sessionId": "s1", "models": { "currentModelId": "anthropic:small" } } }));
+        input.send(json!({ "type": "user", "message": { "role": "user", "content": "build it" } }).to_string()).unwrap();
+        let model = sent_call(&seen, "session/set_model");
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": model["id"], "error": { "code": -32603, "message": "refused" } }));
+        let mode = sent_call(&seen, "session/set_mode");
+        hermes_says(&mut hermes, json!({ "jsonrpc": "2.0", "id": mode["id"], "result": {} }));
+        let prompt = sent_call(&seen, "session/prompt");
+        assert!(prompt.to_string().contains("build it"), "{prompt}");
+        drop(input);
+        let _ = child.kill();
     }
 
     #[test]
